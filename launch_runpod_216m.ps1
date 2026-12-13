@@ -1,17 +1,22 @@
 # Launch DeepKedi-216M-A98M-MLA-MoE (~12B tokens across General/Chat, Science, Code, Math) on RunPod
 # Mirrors KediTherapist's cloud.py workflow: auto-syncs checkpoints + logs to HF, auto-resumes, self-terminates.
 #
-# Usage (from PowerShell in C:\Users\edmar\Documents\DeepKedi):
-#   .\launch_runpod_216m.ps1 -Stage stage1 -DryRun      # Preview RunPod JSON request first (free)
-#   .\launch_runpod_216m.ps1 -Stage stage1              # Launch Stage 1 Pretraining (9.6B tokens)
-#   .\launch_runpod_216m.ps1 -Stage stage2              # Launch Stage 2 Annealing (2.4B tokens) from Stage 1
-#   .\launch_runpod_216m.ps1 -Stage stage3              # Launch Stage 3 SFT + GRPO RL + Q8_0 GGUF export
+# Check live stock & prices anytime:
+#   .\.venv\Scripts\python.exe cloud.py gpus
+#
+# Examples (from PowerShell in C:\Users\edmar\Documents\DeepKedi):
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_216m.ps1 -Stage stage1 -GpuProfile 5090 -Cloud COMMUNITY
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_216m.ps1 -Stage stage1 -GpuProfile PRO6000 -Cloud COMMUNITY
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_216m.ps1 -Stage stage1 -GpuProfile H100 -Cloud SECURE
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_216m.ps1 -Stage stage1 -GpuProfile 4090 -Cloud COMMUNITY
 
 param(
     [ValidateSet("stage1", "stage2", "stage3")]
     [string]$Stage = "stage1",
-    [ValidateSet("H100", "5090", "B200")]
-    [string]$GpuProfile = "H100",
+    [ValidateSet("5090", "PRO6000", "H100", "H200", "B200", "4090")]
+    [string]$GpuProfile = "5090",
+    [ValidateSet("COMMUNITY", "SECURE")]
+    [string]$Cloud = "COMMUNITY",
     [string]$RunsRepo = "edededdy/deepkedi-runs",
     [switch]$DryRun
 )
@@ -20,21 +25,54 @@ $ErrorActionPreference = "Stop"
 $Python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 $CloudPy = Join-Path $PSScriptRoot "cloud.py"
 
+$ExtraTrainFlags = ""
 switch ($GpuProfile) {
-    "H100" {
-        $Gpus = @("NVIDIA H100 80GB HBM3", "NVIDIA H100 PCIe")
-        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
-        $S1Hours  = "5.5";         $S2Hours  = "1.5";        $S3Hours = "1.5"
-    }
     "5090" {
-        $Gpus = @("NVIDIA GeForce RTX 5090")
+        $Gpus = @("NVIDIA GeForce RTX 5090", "NVIDIA RTX PRO 6000 Blackwell Server Edition")
         $S1Tokens = "11000000000"; $S2Tokens = "2800000000"
-        $S1Hours  = "20.0";        $S2Hours  = "5.0";        $S3Hours = "4.0"
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "9.5" } else { "20.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "2.5" } else { "5.0" })
+        $S3Hours  = $(if ($Cloud -eq "SECURE") { "2.0" } else { "4.0" })
+        $MB = "8"; $GA = "32"
+    }
+    "PRO6000" {
+        $Gpus = @("NVIDIA RTX PRO 6000 Blackwell Server Edition", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition")
+        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "5.0" } else { "8.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "1.5" } else { "2.0" })
+        $S3Hours  = "1.5"
+        $MB = "16"; $GA = "16"
+    }
+    "H100" {
+        $Gpus = @("NVIDIA H100 80GB HBM3", "NVIDIA H200")
+        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "3.3" } else { "5.5" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.9" } else { "1.5" })
+        $S3Hours  = "1.0"
+        $MB = "16"; $GA = "16"
+    }
+    "H200" {
+        $Gpus = @("NVIDIA H200", "NVIDIA H100 80GB HBM3")
+        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "2.7" } else { "4.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.8" } else { "1.1" })
+        $S3Hours  = "0.8"
+        $MB = "16"; $GA = "16"
     }
     "B200" {
-        $Gpus = @("NVIDIA B200")
+        $Gpus = @("NVIDIA B200", "NVIDIA B300 SXM6 AC")
         $S1Tokens = "8800000000";  $S2Tokens = "2200000000"
         $S1Hours  = "2.5";         $S2Hours  = "0.8";        $S3Hours = "0.8"
+        $MB = "16"; $GA = "16"
+    }
+    "4090" {
+        $Gpus = @("NVIDIA GeForce RTX 4090")
+        $S1Tokens = "12000000000"; $S2Tokens = "3000000000"
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "15.0" } else { "36.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "4.0" } else { "9.0" })
+        $S3Hours  = "4.0"
+        $MB = "8"; $GA = "32"
+        $ExtraTrainFlags = " --grad-checkpointing"
     }
 }
 
@@ -45,11 +83,11 @@ if ($Stage -eq "stage1") {
         "--build-tokens", $S1Tokens,
         "--data-name", "mix_stage1",
         "--runs-repo", $RunsRepo,
-        "--cloud", "COMMUNITY",
+        "--cloud", $Cloud,
         "--disk", "100",
         "--sync-minutes", "30",
         "--max-hours", $S1Hours,
-        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage pretrain --seq-len 2048 --micro-batch 16 --grad-accum 16 --max-tokens $S1Tokens --optimizer muon_adamw --lr 8e-4 --muon-lr 1.5e-2 --schedule wsd --wsd-decay-frac 0.05 --dtype bf16 --compile"
+        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 8e-4 --muon-lr 1.5e-2 --schedule wsd --wsd-decay-frac 0.05 --dtype bf16 --compile$ExtraTrainFlags"
     )
 } elseif ($Stage -eq "stage2") {
     $ArgsList = @(
@@ -59,11 +97,11 @@ if ($Stage -eq "stage1") {
         "--build-tokens", $S2Tokens,
         "--data-name", "mix_stage2",
         "--runs-repo", $RunsRepo,
-        "--cloud", "COMMUNITY",
+        "--cloud", $Cloud,
         "--disk", "100",
         "--sync-minutes", "20",
         "--max-hours", $S2Hours,
-        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch 16 --grad-accum 16 --max-tokens $S2Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-2 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile"
+        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-2 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
     )
 } else {
     $Cmd = "python3 -u -m deepkedi.scripts.train_runpod --preset deepkedi-216m-a98m-mla-moe --tokenizer-dir /workspace/init_synced/deepkedi_216m_s2/tokenizer --output-dir checkpoints/deepkedi_216m_s3 --init-from /workspace/init_synced/deepkedi_216m_s2/checkpoint_anneal_final --stage sft_rl --seq-len 2048 --micro-batch 8 --grad-accum 4 --lr 1.5e-4 --sft-smoltalk 25000 --sft-tulu3 15000 --sft-code 12000 --sft-tools 5000 --sft-epochs 2 --grpo-steps 80 --dtype bf16 && python3 -u -m deepkedi.scripts.export_gguf --checkpoint-dir checkpoints/deepkedi_216m_s3/grpo/checkpoint_grpo --tokenizer-dir /workspace/init_synced/deepkedi_216m_s2/tokenizer --output checkpoints/deepkedi_216m_s3/DeepKedi-216M-A98M-Q8_0.gguf --out-type q8_0"
@@ -71,7 +109,7 @@ if ($Stage -eq "stage1") {
         $CloudPy, "launch", "deepkedi_216m_s3",
         "--init-run", "deepkedi_216m_s2",
         "--runs-repo", $RunsRepo,
-        "--cloud", "COMMUNITY",
+        "--cloud", $Cloud,
         "--disk", "80",
         "--sync-minutes", "15",
         "--max-hours", $S3Hours,

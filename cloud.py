@@ -300,6 +300,44 @@ def cmd_list(_a) -> None:
         print(f"{p['id']:16s} {status:12s} {p.get('name', ''):32s} {gpu_name:24s} ${cost}/hr")
 
 
+def cmd_gpus(_a) -> None:
+    """Query live RunPod GPU stock and hourly prices (Community & Secure Cloud)."""
+    key = os.environ.get("RUNPOD_API_KEY")
+    if not key:
+        raise SystemExit("set RUNPOD_API_KEY in .env or environment")
+    query = {
+        "query": (
+            "{ gpuTypes { id displayName memoryInGb communityPrice securePrice "
+            "lowestPrice(input: {gpuCount: 1}) { uninterruptablePrice stockStatus } } }"
+        )
+    }
+    req = urllib.request.Request(
+        "https://api.runpod.io/graphql",
+        data=json.dumps(query).encode(),
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "deepkedi-cloud/1.0",
+        },
+    )
+    data = json.loads(urllib.request.urlopen(req, timeout=30).read())["data"]["gpuTypes"]
+    rows = []
+    for g in data:
+        lp = g.get("lowestPrice") or {}
+        st = lp.get("stockStatus") or ""
+        cp = g.get("communityPrice")
+        sp = g.get("securePrice")
+        if g.get("memoryInGb", 0) >= 24 and st:
+            rows.append((cp if cp is not None else (sp or 999), g["id"], g["memoryInGb"], cp, sp, st))
+    rows.sort()
+    print(f"{'GPU ID':44s} | {'VRAM':>5s} | {'Comm/hr':>8s} | {'Sec/hr':>8s} | Stock")
+    print("-" * 82)
+    for _, gid, mem, cp, sp, st in rows:
+        cp_s = f"${cp:.2f}" if cp is not None else "-"
+        sp_s = f"${sp:.2f}" if sp is not None else "-"
+        print(f"{gid:44s} | {mem:3d}GB | {cp_s:>8s} | {sp_s:>8s} | {st}")
+
+
 def cmd_terminate(a) -> None:
     runpod("DELETE", f"/pods/{a.pod}")
     print(f"terminated {a.pod} (synced checkpoints stay in the runs repo)")
@@ -464,6 +502,7 @@ def main() -> None:
     p.set_defaults(fn=cmd_launch)
 
     sub.add_parser("list", help="list your RunPod pods").set_defaults(fn=cmd_list)
+    sub.add_parser("gpus", help="list live RunPod GPU stock and pricing").set_defaults(fn=cmd_gpus)
     p = sub.add_parser("terminate", help="terminate a RunPod pod")
     p.add_argument("pod")
     p.set_defaults(fn=cmd_terminate)
