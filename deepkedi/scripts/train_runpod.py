@@ -294,11 +294,15 @@ def main() -> None:
     tokens_seen = 0
     if args.resume and resume_state_path.exists():
         st = torch.load(resume_state_path, map_location="cpu", weights_only=False)
-        optimizer.load_state_dict(st["optimizer"])
+        try:
+            optimizer.load_state_dict(st["optimizer"])
+        except ValueError as exc:
+            if is_master:
+                print(f"[RunPod] Optimizer group layout changed ({exc}); resuming weights + step with fresh optimizer state.")
         start_step = int(st["step"])
         tokens_seen = int(st["tokens_seen"])
         if is_master:
-            print(f"[RunPod] Restored optimizer at step={start_step}, tokens_seen={tokens_seen:,}")
+            print(f"[RunPod] Restored checkpoint at step={start_step}, tokens_seen={tokens_seen:,}")
 
     if is_master:
         print(

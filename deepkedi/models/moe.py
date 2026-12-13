@@ -32,7 +32,7 @@ class DeepSeekMoE(nn.Module):
         moe_cfg: MoEConfig,
         max_loop_steps: int = 32,
         dropout: float = 0.0,
-        capacity_factor: float = 1.25,
+        capacity_factor: float = 1.5,
     ) -> None:
         super().__init__()
         self.d_model = d_model
@@ -127,11 +127,13 @@ class DeepSeekMoE(nn.Module):
 
         valid = slot < cap  # [M]
         valid_f = valid.to(x_flat.dtype).unsqueeze(-1)  # [M, 1]
-        # Overflow slots map to dummy trash index `total_slots` so they never collide with real slots
-        safe_idx = torch.where(valid, flat_exp * cap + slot, torch.full_like(slot, total_slots))
+        # Spread any overflow across 256 dummy trash rows so CUDA atomicAdd never serializes on 1 row!
+        n_trash = 256
+        trash_idx = total_slots + (torch.arange(m, device=x_flat.device) & (n_trash - 1))
+        safe_idx = torch.where(valid, flat_exp * cap + slot, trash_idx)
 
-        # Scatter inputs into [E * cap + 1, D] -> slice to [E, cap, D]
-        buf = x_flat.new_zeros(total_slots + 1, d_model)
+        # Scatter inputs into [E * cap + n_trash, D] -> slice to [E, cap, D]
+        buf = x_flat.new_zeros(total_slots + n_trash, d_model)
         buf.index_add_(0, safe_idx, x_flat[flat_tok] * valid_f)
         exp_in = buf[:total_slots].view(e, cap, d_model)
 
@@ -141,9 +143,9 @@ class DeepSeekMoE(nn.Module):
         act = F.silu(gate) * up
         exp_out = self.dropout(torch.bmm(act, self.w_down))  # [E, cap, D]
 
-        # Gather back (with zero trash row at index `total_slots`) and accumulate per token
+        # Gather back (with zero trash rows at indices total_slots..total_slots+n_trash-1)
         out_padded = torch.cat(
-            [exp_out.reshape(total_slots, d_model), exp_out.new_zeros(1, d_model)], dim=0
+            [exp_out.reshape(total_slots, d_model), exp_out.new_zeros(n_trash, d_model)], dim=0
         )
         gathered = out_padded[safe_idx] * (flat_w.unsqueeze(-1) * valid_f)
         routed_out = x_flat.new_zeros(n_tokens, d_model)

@@ -125,7 +125,12 @@ def build_optimizer(
         if not p.requires_grad or p.data_ptr() in seen:
             continue
         seen.add(p.data_ptr())
-        is_emb_or_head = ("embed_tokens" in name) or ("lm_head" in name) or ("step_embed" in name)
+        is_emb_or_head = (
+            ("embed_tokens" in name)
+            or ("lm_head" in name)
+            or ("step_embed" in name)
+            or ("router" in name)
+        )
         if p.ndim < 2 or "norm" in name or "bias" in name or "mhc" in name:
             nodecay_params.append(p)
         elif optimizer_name == "muon_adamw" and p.ndim in {2, 3} and not is_emb_or_head:
