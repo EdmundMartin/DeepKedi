@@ -1,15 +1,18 @@
-"""DeepSeek-V3 style Fine-Grained Mixture-of-Experts (MoE) with aux-loss-free balancing.
+"""DeepSeek-V3 style Fine-Grained Mixture-of-Experts (MoE) with ZERO-graph-break batched bmm.
 
 Features:
   - Always-active shared SwiGLU expert(s) to capture common knowledge.
-  - Fine-grained routed SwiGLU experts with top-k sigmoid/normalized routing.
-  - Auxiliary-loss-free dynamic bias balancing (updates per-expert routing bias without
-    interfering with the main LM gradient!).
-  - Optional loop-step-conditioned routing bias so Looped MoE models can dynamically
-    activate different experts across recurrent iterations.
+  - Fine-grained routed SwiGLU experts stored as contiguous 3D tensors
+    (``w_gate_up: [E, D, 2*H]``, ``w_down: [E, H, D]``) executed in ONE fused
+    ``torch.bmm`` Tensor Core kernel per projection — ZERO Python loops, ZERO
+    CPU-GPU syncs, ZERO ``torch.compile`` graph breaks!
+  - Auxiliary-loss-free dynamic bias balancing (DeepSeek-V3 style) + optional router z-loss.
+  - Optional loop-step-conditioned routing bias for Looped MoE.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 import torch.nn as nn
@@ -20,7 +23,7 @@ from deepkedi.models.layers import SwiGLU
 
 
 class DeepSeekMoE(nn.Module):
-    """Fine-grained Sparse MoE layer with shared expert and aux-loss-free balancing."""
+    """Fine-grained Sparse MoE layer with shared expert, aux-free balancing, and batched bmm."""
 
     def __init__(
         self,
@@ -29,6 +32,7 @@ class DeepSeekMoE(nn.Module):
         moe_cfg: MoEConfig,
         max_loop_steps: int = 32,
         dropout: float = 0.0,
+        capacity_factor: float = 1.25,
     ) -> None:
         super().__init__()
         self.d_model = d_model
@@ -40,9 +44,8 @@ class DeepSeekMoE(nn.Module):
         self.router_z_loss_coef = moe_cfg.router_z_loss_coef
         self.aux_load_balance_coef = moe_cfg.aux_load_balance_coef
         self.step_conditioned_routing = moe_cfg.step_conditioned_routing
+        self.capacity_factor = capacity_factor
 
-        # Derive fine-grained expert intermediate size if not explicitly specified:
-        # Target roughly ~1x dense intermediate active capacity across shared + top-k routed.
         active_slots = max(self.num_shared_experts + self.top_k, 1)
         exp_inter = moe_cfg.expert_intermediate_size or max(
             64, ((intermediate_size // active_slots) // 64) * 64
@@ -68,13 +71,84 @@ class DeepSeekMoE(nn.Module):
         else:
             self.step_router_bias = None
 
-        # Batched expert weights: [E, D, 2*H] and [E, H, D] for clean ROCm execution
-        self.experts = nn.ModuleList(
-            [SwiGLU(d_model, exp_inter, dropout=dropout) for _ in range(self.num_routed_experts)]
+        # Contiguous 3D batched routed expert weights for single-kernel torch.bmm execution!
+        # Shapes: w_gate_up [E, D, 2*H], w_down [E, H, D]
+        self.w_gate_up = nn.Parameter(
+            torch.empty(self.num_routed_experts, d_model, 2 * exp_inter)
         )
+        self.w_down = nn.Parameter(
+            torch.empty(self.num_routed_experts, exp_inter, d_model)
+        )
+        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
 
-        # Diagnostic stats from latest forward pass
-        self.last_load_cv: float = 0.0
+        nn.init.normal_(self.w_gate_up, mean=0.0, std=0.02)
+        nn.init.normal_(self.w_down, mean=0.0, std=0.02)
+
+    def _routed_decode_small(
+        self, x_flat: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor
+    ) -> torch.Tensor:
+        """Exact sparse gather path for tiny decode batches (N <= 64, e.g. T=1 generation)."""
+        # Gather only the top_k active expert weights per token: [N, K, D, 2H] / [N, K, H, D]
+        w_gu = self.w_gate_up[topk_idx]  # [N, K, D, 2H]
+        w_dn = self.w_down[topk_idx]  # [N, K, H, D]
+        gate_up = torch.einsum("nd,nkdh->nkh", x_flat, w_gu)
+        gate, up = gate_up.chunk(2, dim=-1)
+        act = F.silu(gate) * up
+        exp_out = torch.einsum("nkh,nkhd->nkd", act, w_dn)
+        return (exp_out * topk_weights.to(exp_out.dtype).unsqueeze(-1)).sum(dim=1)
+
+    def _routed_batched_bmm(
+        self, x_flat: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor
+    ) -> torch.Tensor:
+        """Zero-graph-break capacity-padded batched torch.bmm dispatch across all E experts."""
+        n_tokens, d_model = x_flat.shape
+        e = self.num_routed_experts
+        k = self.top_k
+        m = n_tokens * k
+
+        flat_exp = topk_idx.reshape(m)  # [M]
+        flat_tok = (
+            torch.arange(n_tokens, device=x_flat.device)
+            .unsqueeze(1)
+            .expand(n_tokens, k)
+            .reshape(m)
+        )
+        flat_w = topk_weights.reshape(m).to(x_flat.dtype)
+
+        # Static-shape per-expert slot assignment via one_hot + cumsum (no .any() / no dynamic where!)
+        one_hot = F.one_hot(flat_exp, num_classes=e).to(torch.int32)  # [M, E]
+        pos_in_exp = torch.cumsum(one_hot, dim=0) - 1  # [M, E]
+        slot = pos_in_exp.gather(1, flat_exp.unsqueeze(1)).squeeze(1)  # [M]
+
+        # Align capacity per expert to multiple of 16 for peak Tensor Core throughput
+        raw_cap = int(math.ceil(self.capacity_factor * m / e))
+        cap = max(16, ((raw_cap + 15) // 16) * 16)
+        total_slots = e * cap
+
+        valid = slot < cap  # [M]
+        valid_f = valid.to(x_flat.dtype).unsqueeze(-1)  # [M, 1]
+        # Overflow slots map to dummy trash index `total_slots` so they never collide with real slots
+        safe_idx = torch.where(valid, flat_exp * cap + slot, torch.full_like(slot, total_slots))
+
+        # Scatter inputs into [E * cap + 1, D] -> slice to [E, cap, D]
+        buf = x_flat.new_zeros(total_slots + 1, d_model)
+        buf.index_add_(0, safe_idx, x_flat[flat_tok] * valid_f)
+        exp_in = buf[:total_slots].view(e, cap, d_model)
+
+        # ONE fused batched Tensor Core GEMM across all E experts simultaneously!
+        gate_up = torch.bmm(exp_in, self.w_gate_up)  # [E, cap, 2*H]
+        gate, up = gate_up.chunk(2, dim=-1)
+        act = F.silu(gate) * up
+        exp_out = self.dropout(torch.bmm(act, self.w_down))  # [E, cap, D]
+
+        # Gather back (with zero trash row at index `total_slots`) and accumulate per token
+        out_padded = torch.cat(
+            [exp_out.reshape(total_slots, d_model), exp_out.new_zeros(1, d_model)], dim=0
+        )
+        gathered = out_padded[safe_idx] * (flat_w.unsqueeze(-1) * valid_f)
+        routed_out = x_flat.new_zeros(n_tokens, d_model)
+        routed_out.index_add_(0, flat_tok, gathered)
+        return routed_out
 
     def forward(
         self, x: torch.Tensor, loop_step: int | None = None
@@ -92,7 +166,6 @@ class DeepSeekMoE(nn.Module):
 
         # Sigmoid gating (DeepSeek-V3 style)
         scores = torch.sigmoid(logits)
-        # Add aux-free dynamic bias ONLY for top-k selection, not for the gate weight values
         selection_scores = (
             scores + self.expert_bias.float() if self.use_aux_free_balancing else scores
         )
@@ -100,18 +173,13 @@ class DeepSeekMoE(nn.Module):
         topk_weights = torch.gather(scores, dim=-1, index=topk_idx)
         topk_weights = topk_weights / (topk_weights.sum(dim=-1, keepdim=True) + 1e-8)
 
-        # Track expert utilization & update aux-free bias during training (no CPU-GPU sync!)
-        with torch.no_grad():
-            counts = torch.bincount(
-                topk_idx.reshape(-1), minlength=self.num_routed_experts
-            ).float()
-            avg_count = counts.mean().clamp(min=1e-6)
-            self._last_load_cv_tensor = counts.std() / avg_count
-            if self.training and self.use_aux_free_balancing:
-                # DeepSeek-V3 rule: nudge underloaded experts up, overloaded experts down
+        # Track expert utilization & update aux-free bias without CPU-GPU sync or graph breaks
+        if self.training and self.use_aux_free_balancing:
+            with torch.no_grad():
+                counts = F.one_hot(topk_idx.reshape(-1), num_classes=self.num_routed_experts).float().sum(dim=0)
+                avg_count = counts.mean().clamp(min=1e-6)
                 sign_delta = torch.sign(avg_count - counts)
                 self.expert_bias.add_(self.bias_update_speed * sign_delta)
-                # Keep bias zero-centered so sigmoid doesn't drift
                 self.expert_bias.sub_(self.expert_bias.mean())
 
         # Optional tiny router z-loss + optional classic aux load balance loss
@@ -121,26 +189,17 @@ class DeepSeekMoE(nn.Module):
             aux_loss = aux_loss + self.router_z_loss_coef * z_loss
         if self.training and self.aux_load_balance_coef > 0.0:
             probs = F.softmax(logits, dim=-1)
-            f_i = torch.bincount(
-                topk_idx.reshape(-1), minlength=self.num_routed_experts
-            ).float() / (n_tokens * self.top_k)
+            f_i = F.one_hot(topk_idx.reshape(-1), num_classes=self.num_routed_experts).float().sum(dim=0) / (
+                n_tokens * self.top_k
+            )
             p_i = probs.mean(dim=0)
             aux_loss = aux_loss + self.aux_load_balance_coef * self.num_routed_experts * (f_i * p_i).sum()
 
-        # Dispatch tokens to routed experts
-        routed_out = torch.zeros_like(x_flat)
-        topk_weights_cast = topk_weights.to(x_flat.dtype)
-
-        for e_idx, expert in enumerate(self.experts):
-            # Find (token_idx, k_slot) assigned to expert e_idx
-            mask = topk_idx == e_idx
-            if not mask.any():
-                continue
-            token_indices, slot_indices = torch.where(mask)
-            exp_in = x_flat[token_indices]
-            exp_out = expert(exp_in)
-            w = topk_weights_cast[token_indices, slot_indices].unsqueeze(-1)
-            routed_out.index_add_(0, token_indices, exp_out * w)
+        # Dispatch routed experts: tiny decode uses exact sparse gather; training/prefill uses fused bmm
+        if n_tokens <= 64 and not self.training:
+            routed_out = self._routed_decode_small(x_flat, topk_idx, topk_weights)
+        else:
+            routed_out = self._routed_batched_bmm(x_flat, topk_idx, topk_weights)
 
         out = routed_out.view(bsz, seq_len, d_model)
         if self.shared_expert is not None:

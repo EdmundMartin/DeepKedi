@@ -309,6 +309,8 @@ def main() -> None:
 
     log_path = out_dir / f"metrics_{args.stage}.jsonl"
     t_start = time.perf_counter()
+    t_window = t_start
+    toks_window = 0
     epoch = 0
     train_iter = iter(train_loader)
     model.train()
@@ -331,7 +333,7 @@ def main() -> None:
             g["lr"] = blr * m
 
         optimizer.zero_grad(set_to_none=True)
-        step_loss = 0.0
+        step_loss_t = torch.zeros((), device=device, dtype=torch.float32)
 
         for micro in range(args.grad_accum):
             try:
@@ -353,18 +355,23 @@ def main() -> None:
                     out = model(x, labels=y)
                     loss_scaled = out.loss / args.grad_accum
                 loss_scaled.backward()
-            step_loss += float(out.lm_loss.item()) / args.grad_accum
+            step_loss_t = step_loss_t + out.lm_loss.detach().float()
 
         grad_norm = float(torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0).item())
         optimizer.step()
+        step_loss = float((step_loss_t / args.grad_accum).item())
         tokens_seen += tokens_per_step
+        toks_window += tokens_per_step
 
         elapsed = time.perf_counter() - t_start
         budget_hit = (args.max_hours is not None and (elapsed / 3600.0) >= args.max_hours) or stop_requested
         is_last = (step == max_steps) or budget_hit
 
         if is_master and (step % args.log_interval == 0 or step % args.eval_interval == 0 or is_last):
-            tok_s = (tokens_seen - start_step * tokens_per_step) / max(elapsed, 1e-6)
+            now = time.perf_counter()
+            tok_s = toks_window / max(now - t_window, 1e-6)
+            t_window = now
+            toks_window = 0
             tflops = (flops_per_tok * tok_s) / 1e12
             rec: dict[str, Any] = {
                 "step": step,

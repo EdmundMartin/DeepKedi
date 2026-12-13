@@ -10,20 +10,21 @@ import torch.nn as nn
 
 
 def _newton_schulz_5(g: torch.Tensor, steps: int = 5) -> torch.Tensor:
-    """Fast quintic Newton-Schulz orthogonalization for Muon (2D matrix updates)."""
+    """Fast quintic Newton-Schulz orthogonalization for 2D matrices & 3D batched MoE weights."""
     a, b, c = 3.4445, -4.7750, 2.0315
     x = g.float()
     transposed = False
-    if x.size(0) > x.size(1):
-        x = x.T
+    if x.size(-2) > x.size(-1):
+        x = x.mT
         transposed = True
-    x = x / (x.norm() + 1e-7)
+    # Normalize each matrix slice independently along the last two dims
+    x = x / (x.norm(dim=(-2, -1), keepdim=True) + 1e-7)
     for _ in range(steps):
-        a_mat = x @ x.T
+        a_mat = x @ x.mT
         b_mat = b * a_mat + c * (a_mat @ a_mat)
         x = a * x + b_mat @ x
     if transposed:
-        x = x.T
+        x = x.mT
     return x.to(g.dtype)
 
 
@@ -75,8 +76,8 @@ class MuonAdamW(torch.optim.Optimizer):
                     # Nesterov lookahead
                     g_nest = g.add(buf, alpha=mom)
                     ortho = _newton_schulz_5(g_nest, steps=5)
-                    # RMS-matching aspect ratio scaling (Moonlight / Kimi K2 convention)
-                    scale = 0.2 * math.sqrt(max(p.shape[0], p.shape[1]))
+                    # RMS-matching aspect ratio scaling (handles both 2D and 3D batched MoE tensors)
+                    scale = 0.2 * math.sqrt(max(p.shape[-2], p.shape[-1]))
                     if wd > 0.0:
                         p.mul_(1.0 - lr * wd)
                     p.add_(ortho, alpha=-lr * scale)
@@ -127,7 +128,7 @@ def build_optimizer(
         is_emb_or_head = ("embed_tokens" in name) or ("lm_head" in name) or ("step_embed" in name)
         if p.ndim < 2 or "norm" in name or "bias" in name or "mhc" in name:
             nodecay_params.append(p)
-        elif optimizer_name == "muon_adamw" and p.ndim == 2 and not is_emb_or_head:
+        elif optimizer_name == "muon_adamw" and p.ndim in {2, 3} and not is_emb_or_head:
             muon_params.append(p)
         else:
             decay_params.append(p)

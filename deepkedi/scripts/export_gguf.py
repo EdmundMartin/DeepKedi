@@ -224,15 +224,11 @@ def export_to_gguf(
                 _add(f"{prefix}.ffn_up_shexp.weight", s_up)
                 _add(f"{prefix}.ffn_down_shexp.weight", moe.shared_expert.w_down.weight)
 
-            gates, ups, downs = [], [], []
-            for exp in moe.experts:
-                g_w, u_w = exp.w_gate_up.weight.chunk(2, dim=0)
-                gates.append(g_w)
-                ups.append(u_w)
-                downs.append(exp.w_down.weight)
-            _add(f"{prefix}.ffn_gate_exps.weight", torch.stack(gates, dim=0))
-            _add(f"{prefix}.ffn_up_exps.weight", torch.stack(ups, dim=0))
-            _add(f"{prefix}.ffn_down_exps.weight", torch.stack(downs, dim=0))
+            # Batched 3D routed expert weights: w_gate_up [E, D, 2H] -> gate/up [E, H, D]; w_down [E, H, D] -> [E, D, H]
+            g_all, u_all = moe.w_gate_up.detach().chunk(2, dim=-1)
+            _add(f"{prefix}.ffn_gate_exps.weight", g_all.transpose(1, 2).contiguous())
+            _add(f"{prefix}.ffn_up_exps.weight", u_all.transpose(1, 2).contiguous())
+            _add(f"{prefix}.ffn_down_exps.weight", moe.w_down.detach().transpose(1, 2).contiguous())
         else:
             # Standard Dense Llama GGUF
             attn = block.attn

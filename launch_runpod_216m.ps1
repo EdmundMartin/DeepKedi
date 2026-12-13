@@ -35,7 +35,7 @@ switch ($GpuProfile) {
         $S1Hours  = $(if ($Cloud -eq "SECURE") { "3.2" } else { "5.5" })
         $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.9" } else { "1.5" })
         $S3Hours  = $(if ($Cloud -eq "SECURE") { "0.8" } else { "1.1" })
-        $MB = "16"; $GA = "16"
+        $MB = "32"; $GA = "8"
     }
     "5090" {
         $Gpus = @("NVIDIA GeForce RTX 5090")

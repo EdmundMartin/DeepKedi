@@ -145,6 +145,9 @@ class DeepKediForCausalLM(nn.Module):
                     nn.init.normal_(module.weight, mean=0.0, std=std)
                     if module.bias is not None and "decay_proj" not in name:
                         nn.init.zeros_(module.bias)
+            elif isinstance(module, DeepSeekMoE):
+                nn.init.normal_(module.w_gate_up, mean=0.0, std=std)
+                nn.init.normal_(module.w_down, mean=0.0, std=res_std)
             elif isinstance(module, nn.Embedding):
                 nn.init.normal_(module.weight, mean=0.0, std=std)
 
@@ -366,7 +369,7 @@ class DeepKediForCausalLM(nn.Module):
         inner = block.inner if isinstance(block, MHCTransformerBlock) else block
         if isinstance(inner.ffn, DeepSeekMoE):
             moe = inner.ffn
-            all_routed = sum(p.numel() for p in moe.experts.parameters())
+            all_routed = moe.w_gate_up.numel() + moe.w_down.numel()
             active_routed = int(all_routed * (moe.top_k / max(moe.num_routed_experts, 1)))
             active = total - all_routed + active_routed
         else:
