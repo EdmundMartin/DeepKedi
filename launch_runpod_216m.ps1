@@ -13,10 +13,10 @@
 param(
     [ValidateSet("stage1", "stage2", "stage3")]
     [string]$Stage = "stage1",
-    [ValidateSet("5090", "PRO6000", "H100", "H200", "B200", "4090")]
-    [string]$GpuProfile = "5090",
-    [ValidateSet("COMMUNITY", "SECURE")]
-    [string]$Cloud = "COMMUNITY",
+    [ValidateSet("H100", "5090", "4090", "H200", "PRO6000", "B200")]
+    [string]$GpuProfile = "H100",
+    [ValidateSet("SECURE", "COMMUNITY")]
+    [string]$Cloud = "SECURE",
     [string]$RunsRepo = "edededdy/deepkedi-runs",
     [switch]$DryRun
 )
@@ -27,52 +27,60 @@ $CloudPy = Join-Path $PSScriptRoot "cloud.py"
 
 $ExtraTrainFlags = ""
 switch ($GpuProfile) {
-    "5090" {
-        $Gpus = @("NVIDIA GeForce RTX 5090", "NVIDIA RTX PRO 6000 Blackwell Server Edition")
-        $S1Tokens = "11000000000"; $S2Tokens = "2800000000"
-        $S1Hours  = $(if ($Cloud -eq "SECURE") { "9.5" } else { "20.0" })
-        $S2Hours  = $(if ($Cloud -eq "SECURE") { "2.5" } else { "5.0" })
-        $S3Hours  = $(if ($Cloud -eq "SECURE") { "2.0" } else { "4.0" })
-        $MB = "8"; $GA = "32"
-    }
-    "PRO6000" {
-        $Gpus = @("NVIDIA RTX PRO 6000 Blackwell Server Edition", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition")
-        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
-        $S1Hours  = $(if ($Cloud -eq "SECURE") { "5.0" } else { "8.0" })
-        $S2Hours  = $(if ($Cloud -eq "SECURE") { "1.5" } else { "2.0" })
-        $S3Hours  = "1.5"
-        $MB = "16"; $GA = "16"
-    }
     "H100" {
         $Gpus = @("NVIDIA H100 80GB HBM3", "NVIDIA H200")
-        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
-        $S1Hours  = $(if ($Cloud -eq "SECURE") { "3.3" } else { "5.5" })
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "5800000000" } else { "9600000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1500000000" } else { "2400000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "3.2" } else { "5.5" })
         $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.9" } else { "1.5" })
-        $S3Hours  = "1.0"
+        $S3Hours  = $(if ($Cloud -eq "SECURE") { "0.8" } else { "1.1" })
         $MB = "16"; $GA = "16"
+    }
+    "5090" {
+        $Gpus = @("NVIDIA GeForce RTX 5090")
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "5400000000" } else { "11000000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1400000000" } else { "2800000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "9.8" } else { "20.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "2.6" } else { "5.0" })
+        $S3Hours  = $(if ($Cloud -eq "SECURE") { "2.2" } else { "4.0" })
+        $MB = "8"; $GA = "32"
+    }
+    "4090" {
+        $Gpus = @("NVIDIA GeForce RTX 4090")
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "5600000000" } else { "12000000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1400000000" } else { "3000000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "15.5" } else { "36.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "4.0" } else { "9.0" })
+        $S3Hours  = $(if ($Cloud -eq "SECURE") { "3.4" } else { "4.0" })
+        $MB = "8"; $GA = "32"
+        $ExtraTrainFlags = " --grad-checkpointing"
     }
     "H200" {
         $Gpus = @("NVIDIA H200", "NVIDIA H100 80GB HBM3")
-        $S1Tokens = "9600000000";  $S2Tokens = "2400000000"
-        $S1Hours  = $(if ($Cloud -eq "SECURE") { "2.7" } else { "4.0" })
-        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.8" } else { "1.1" })
-        $S3Hours  = "0.8"
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "5100000000" } else { "9600000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1300000000" } else { "2400000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "2.6" } else { "4.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.7" } else { "1.1" })
+        $S3Hours  = "0.7"
+        $MB = "16"; $GA = "16"
+    }
+    "PRO6000" {
+        $Gpus = @("NVIDIA RTX PRO 6000 Blackwell Server Edition", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition")
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "4000000000" } else { "9600000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1000000000" } else { "2400000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "5.0" } else { "8.0" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "1.4" } else { "2.0" })
+        $S3Hours  = "1.2"
         $MB = "16"; $GA = "16"
     }
     "B200" {
         $Gpus = @("NVIDIA B200", "NVIDIA B300 SXM6 AC")
-        $S1Tokens = "8800000000";  $S2Tokens = "2200000000"
-        $S1Hours  = "2.5";         $S2Hours  = "0.8";        $S3Hours = "0.8"
+        $S1Tokens = $(if ($Cloud -eq "SECURE") { "5800000000" } else { "8800000000" })
+        $S2Tokens = $(if ($Cloud -eq "SECURE") { "1500000000" } else { "2200000000" })
+        $S1Hours  = $(if ($Cloud -eq "SECURE") { "1.6" } else { "2.5" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.45" } else { "0.8" })
+        $S3Hours  = "0.5"
         $MB = "16"; $GA = "16"
-    }
-    "4090" {
-        $Gpus = @("NVIDIA GeForce RTX 4090")
-        $S1Tokens = "12000000000"; $S2Tokens = "3000000000"
-        $S1Hours  = $(if ($Cloud -eq "SECURE") { "15.0" } else { "36.0" })
-        $S2Hours  = $(if ($Cloud -eq "SECURE") { "4.0" } else { "9.0" })
-        $S3Hours  = "4.0"
-        $MB = "8"; $GA = "32"
-        $ExtraTrainFlags = " --grad-checkpointing"
     }
 }
 
