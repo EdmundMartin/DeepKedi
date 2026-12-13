@@ -17,6 +17,7 @@ param(
     [string]$GpuProfile = "H100",
     [ValidateSet("SECURE", "COMMUNITY")]
     [string]$Cloud = "SECURE",
+    [string]$DataRepo = "edededdy/deepkedi-data-mix4",
     [string]$RunsRepo = "edededdy/deepkedi-runs",
     [switch]$DryRun
 )
@@ -87,9 +88,7 @@ switch ($GpuProfile) {
 if ($Stage -eq "stage1") {
     $ArgsList = @(
         $CloudPy, "launch", "deepkedi_216m_s1",
-        "--build-mix", "stage1_pretrain",
-        "--build-tokens", $S1Tokens,
-        "--data-name", "mix_stage1",
+        "--data-name", "deepkedi_mix4",
         "--runs-repo", $RunsRepo,
         "--cloud", $Cloud,
         "--disk", "100",
@@ -97,13 +96,16 @@ if ($Stage -eq "stage1") {
         "--max-hours", $S1Hours,
         "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 8e-4 --muon-lr 1.5e-2 --schedule wsd --wsd-decay-frac 0.05 --dtype bf16 --compile$ExtraTrainFlags"
     )
+    if ($DataRepo) {
+        $ArgsList += @("--data-repo", $DataRepo, "--data-subdir", "stage1")
+    } else {
+        $ArgsList += @("--build-mix", "stage1_pretrain", "--build-tokens", $S1Tokens)
+    }
 } elseif ($Stage -eq "stage2") {
     $ArgsList = @(
         $CloudPy, "launch", "deepkedi_216m_s2",
         "--init-run", "deepkedi_216m_s1",
-        "--build-mix", "stage2_anneal",
-        "--build-tokens", $S2Tokens,
-        "--data-name", "mix_stage2",
+        "--data-name", "deepkedi_mix4",
         "--runs-repo", $RunsRepo,
         "--cloud", $Cloud,
         "--disk", "100",
@@ -111,6 +113,11 @@ if ($Stage -eq "stage1") {
         "--max-hours", $S2Hours,
         "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-2 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
     )
+    if ($DataRepo) {
+        $ArgsList += @("--data-repo", $DataRepo, "--data-subdir", "stage2")
+    } else {
+        $ArgsList += @("--build-mix", "stage2_anneal", "--build-tokens", $S2Tokens)
+    }
 } else {
     $Cmd = "python3 -u -m deepkedi.scripts.train_runpod --preset deepkedi-216m-a98m-mla-moe --tokenizer-dir /workspace/init_synced/deepkedi_216m_s2/tokenizer --output-dir checkpoints/deepkedi_216m_s3 --init-from /workspace/init_synced/deepkedi_216m_s2/checkpoint_anneal_final --stage sft_rl --seq-len 2048 --micro-batch 8 --grad-accum 4 --lr 1.5e-4 --sft-smoltalk 25000 --sft-tulu3 15000 --sft-code 12000 --sft-tools 5000 --sft-epochs 2 --grpo-steps 80 --dtype bf16 && python3 -u -m deepkedi.scripts.export_gguf --checkpoint-dir checkpoints/deepkedi_216m_s3/grpo/checkpoint_grpo --tokenizer-dir /workspace/init_synced/deepkedi_216m_s2/tokenizer --output checkpoints/deepkedi_216m_s3/DeepKedi-216M-A98M-Q8_0.gguf --out-type q8_0"
     $ArgsList = @(

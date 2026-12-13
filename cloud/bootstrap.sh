@@ -87,13 +87,24 @@ fi
 # Dataset preparation: either download from private HF dataset repo OR build 4-domain mix directly on pod
 export DK_DATA_DIR="data/${DK_DATA_NAME:-mix}"
 if [ -n "${DK_DATA_REPO:-}" ]; then
-  log "downloading dataset from ${DK_DATA_REPO} -> ${DK_DATA_DIR}"
+  log "downloading dataset from ${DK_DATA_REPO} (subdir='${DK_DATA_SUBDIR:-}') -> ${DK_DATA_DIR}"
   python3 - <<'EOF' || { log "data download failed"; terminate; exit 1; }
 import os
 from huggingface_hub import snapshot_download
-snapshot_download(os.environ["DK_DATA_REPO"], repo_type="dataset", local_dir=os.environ["DK_DATA_DIR"])
-print("dataset ready:", os.environ["DK_DATA_DIR"], sorted(os.listdir(os.environ["DK_DATA_DIR"])))
+subdir = os.environ.get("DK_DATA_SUBDIR", "").strip("/")
+allow = [f"{subdir}/**"] if subdir else None
+snapshot_download(
+    os.environ["DK_DATA_REPO"],
+    repo_type="dataset",
+    allow_patterns=allow,
+    local_dir=os.environ["DK_DATA_DIR"],
+)
+print("dataset downloaded:", os.environ["DK_DATA_DIR"])
 EOF
+  if [ -n "${DK_DATA_SUBDIR:-}" ] && [ -d "${DK_DATA_DIR}/${DK_DATA_SUBDIR}" ]; then
+    export DK_DATA_DIR="${DK_DATA_DIR}/${DK_DATA_SUBDIR}"
+  fi
+  log "dataset ready at ${DK_DATA_DIR}"
 elif [ -n "${DK_BUILD_MIX:-}" ] && [ ! -f "${DK_DATA_DIR}/mix_meta.json" ]; then
   log "building 4-domain mix '${DK_BUILD_MIX}' (${DK_BUILD_TOKENS} tokens) directly on pod..."
   # shellcheck disable=SC2086

@@ -188,6 +188,7 @@ def build_launch_body(a, ref: str, repo_url: str, raw_url: str, gpu_id: str | No
         "DK_REF": ref,
         "DK_RUN": a.run,
         "DK_DATA_REPO": a.data_repo,
+        "DK_DATA_SUBDIR": a.data_subdir,
         "DK_DATA_NAME": a.data_name,
         "DK_BUILD_MIX": a.build_mix,
         "DK_BUILD_TOKENS": str(a.build_tokens),
@@ -465,6 +466,7 @@ def main() -> None:
     p = sub.add_parser("launch", help="start a RunPod pod that trains one DeepKedi run")
     p.add_argument("run", help="run name (subfolder inside runs repo & local checkpoints/<run>/)")
     p.add_argument("--data-repo", default="", help="Optional private HF dataset repo holding prebuilt shards")
+    p.add_argument("--data-subdir", default="", help="Optional subfolder inside --data-repo (e.g. 'stage1' or 'stage2')")
     p.add_argument("--data-name", default="", help="Local dataset dir name on the pod (data/<name>)")
     p.add_argument("--build-mix", default="", help="Build 4-domain mix directly on pod: stage1_pretrain or stage2_anneal")
     p.add_argument("--build-tokens", type=int, default=9_600_000_000, help="Tokens to build if --build-mix is set")

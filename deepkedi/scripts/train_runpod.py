@@ -154,8 +154,14 @@ def main() -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
 
     meta = json.loads((data_dir / "mix_meta.json").read_text(encoding="utf-8")) if data_dir else {}
-    tok_dir = args.tokenizer_dir or meta.get("tokenizer_dir")
-    assert tok_dir is not None, "Provide --data-dir (with mix_meta.json) or --tokenizer-dir"
+    if args.tokenizer_dir:
+        tok_dir = Path(args.tokenizer_dir)
+    elif data_dir is not None and (data_dir / "tokenizer" / "tokenizer.json").exists():
+        tok_dir = data_dir / "tokenizer"
+    else:
+        raw_tok = meta.get("tokenizer_dir")
+        assert raw_tok is not None, "Provide --data-dir (with mix_meta.json) or --tokenizer-dir"
+        tok_dir = (data_dir / raw_tok) if (data_dir is not None and not Path(raw_tok).is_absolute() and (data_dir / raw_tok).exists()) else Path(raw_tok)
     tok = DeepKediTokenizer.from_pretrained(tok_dir)
 
     # Stage 3: Real Multi-Domain SFT + GRPO RL (single-GPU master path)
