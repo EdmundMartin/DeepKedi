@@ -1,0 +1,44 @@
+# Virtual environments & Python build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local environment config (never commit .env!)
+.env
+.env.*
+!.env.example
+
+# IDE & OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.tmp
+
+# Built datasets, tokenizers, checkpoints, training runs, logs, and release exports
+/data/
+/runs/
+/checkpoints/
+/logs/
+/release/
+/artifacts/
+
+# Large model & binary artifacts anywhere in tree
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.gguf
+*.tar.gz
+*.zip
+*.log

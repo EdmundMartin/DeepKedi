@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deepkedi"
+version = "0.1.0"
+description = "DeepKedi: Multipurpose LLM series & architecture scaling research platform (Looped vs Non-Looped, Dense, MoE, MLA, Hybrid GLA) for local AMD ROCm and beyond."
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.5",
+    "transformers>=4.45",
+    "tokenizers>=0.20",
+    "datasets>=3.0",
+    "safetensors>=0.4",
+    "huggingface_hub>=0.25",
+    "gguf>=0.14",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "tqdm>=4.66",
+    "rich>=13.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["deepkedi*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
