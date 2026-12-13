@@ -94,7 +94,7 @@ if ($Stage -eq "stage1") {
         "--disk", "100",
         "--sync-minutes", "30",
         "--max-hours", $S1Hours,
-        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 8e-4 --muon-lr 1.5e-2 --schedule wsd --wsd-decay-frac 0.05 --dtype bf16 --compile$ExtraTrainFlags"
+        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 8e-4 --muon-lr 1.5e-3 --schedule cosine --dtype bf16 --compile$ExtraTrainFlags"
     )
     if ($DataRepo) {
         $ArgsList += @("--data-repo", $DataRepo, "--data-subdir", "stage1")
@@ -111,7 +111,7 @@ if ($Stage -eq "stage1") {
         "--disk", "100",
         "--sync-minutes", "20",
         "--max-hours", $S2Hours,
-        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-2 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
+        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 5e-4 --muon-lr 1.0e-3 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
     )
     if ($DataRepo) {
         $ArgsList += @("--data-repo", $DataRepo, "--data-subdir", "stage2")

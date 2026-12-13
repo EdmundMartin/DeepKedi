@@ -113,7 +113,7 @@ def main() -> None:
     # Optimizer & schedule
     parser.add_argument("--optimizer", type=str, default="muon_adamw", choices=["adamw", "muon_adamw"])
     parser.add_argument("--lr", type=float, default=6e-4)
-    parser.add_argument("--muon-lr", type=float, default=1.2e-2)
+    parser.add_argument("--muon-lr", type=float, default=1.5e-3)
     parser.add_argument("--min-lr-ratio", type=float, default=0.05)
     parser.add_argument("--schedule", type=str, default="wsd", choices=["wsd", "cosine"])
     parser.add_argument("--warmup-steps", type=int, default=150)
