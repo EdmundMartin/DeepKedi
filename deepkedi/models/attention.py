@@ -50,7 +50,29 @@ class GQAAttention(nn.Module):
 
         self.q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps) if attn_cfg.qk_norm else nn.Identity()
         self.k_norm = RMSNorm(self.head_dim, eps=rms_norm_eps) if attn_cfg.qk_norm else nn.Identity()
-        self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len, base=attn_cfg.rope_theta)
+        self.rope: RotaryEmbedding
+        self.softmax_scale: float | None = None
+        self.configure_rope(attn_cfg, max_seq_len=max_seq_len)
+
+    def configure_rope(self, attn_cfg: AttentionConfig, max_seq_len: int) -> None:
+        """Build or rebuild RotaryEmbedding & YaRN softmax scale (preserves all model weights)."""
+        dev = self.q_proj.weight.device
+        self.rope = RotaryEmbedding(
+            self.head_dim,
+            max_seq_len=max_seq_len,
+            base=attn_cfg.rope_theta,
+            scaling_type=attn_cfg.rope_scaling_type,
+            scaling_factor=attn_cfg.rope_scaling_factor,
+            original_max_seq_len=attn_cfg.rope_original_max_seq_len or max_seq_len,
+            beta_fast=attn_cfg.yarn_beta_fast,
+            beta_slow=attn_cfg.yarn_beta_slow,
+            mscale=attn_cfg.yarn_mscale,
+            mscale_all_dim=attn_cfg.yarn_mscale_all_dim,
+        ).to(dev)
+        if self.rope.attn_softmax_mul != 1.0:
+            self.softmax_scale = (self.head_dim ** -0.5) * self.rope.attn_softmax_mul
+        else:
+            self.softmax_scale = None
 
     def forward(
         self,
@@ -93,17 +115,25 @@ class GQAAttention(nn.Module):
             k_pos = torch.arange(0, total_kv, device=x.device)
             diff = q_pos[:, None] - k_pos[None, :]
             mask = (diff >= 0) & (diff < self.sliding_window)
-            out = F.scaled_dot_product_attention(q, k_exp, v_exp, attn_mask=mask, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q, k_exp, v_exp, attn_mask=mask, dropout_p=drop_p, scale=self.softmax_scale
+            )
         elif past_len == 0:
-            out = F.scaled_dot_product_attention(q, k_exp, v_exp, is_causal=True, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q, k_exp, v_exp, is_causal=True, dropout_p=drop_p, scale=self.softmax_scale
+            )
         elif seq_len == 1:
             # Single-token decode attends to all cached tokens causally
-            out = F.scaled_dot_product_attention(q, k_exp, v_exp, is_causal=False, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q, k_exp, v_exp, is_causal=False, dropout_p=drop_p, scale=self.softmax_scale
+            )
         else:
             q_pos = torch.arange(past_len, past_len + seq_len, device=x.device)
             k_pos = torch.arange(0, total_kv, device=x.device)
             mask = k_pos[None, :] <= q_pos[:, None]
-            out = F.scaled_dot_product_attention(q, k_exp, v_exp, attn_mask=mask, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q, k_exp, v_exp, attn_mask=mask, dropout_p=drop_p, scale=self.softmax_scale
+            )
 
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.n_heads * self.head_dim)
         return self.o_proj(out), present_kv
@@ -158,7 +188,29 @@ class MLAAttention(nn.Module):
         )
 
         self.o_proj = nn.Linear(self.n_heads * self.v_head_dim, d_model, bias=False)
-        self.rope = RotaryEmbedding(self.rope_head_dim, max_seq_len=max_seq_len, base=attn_cfg.rope_theta)
+        self.rope: RotaryEmbedding
+        self.softmax_scale: float | None = None
+        self.configure_rope(attn_cfg, max_seq_len=max_seq_len)
+
+    def configure_rope(self, attn_cfg: AttentionConfig, max_seq_len: int) -> None:
+        """Build or rebuild decoupled MLA RotaryEmbedding & YaRN softmax scale."""
+        dev = self.kv_down_with_rope.weight.device
+        self.rope = RotaryEmbedding(
+            self.rope_head_dim,
+            max_seq_len=max_seq_len,
+            base=attn_cfg.rope_theta,
+            scaling_type=attn_cfg.rope_scaling_type,
+            scaling_factor=attn_cfg.rope_scaling_factor,
+            original_max_seq_len=attn_cfg.rope_original_max_seq_len or max_seq_len,
+            beta_fast=attn_cfg.yarn_beta_fast,
+            beta_slow=attn_cfg.yarn_beta_slow,
+            mscale=attn_cfg.yarn_mscale,
+            mscale_all_dim=attn_cfg.yarn_mscale_all_dim,
+        ).to(dev)
+        if self.rope.attn_softmax_mul != 1.0:
+            self.softmax_scale = (self.qk_head_dim ** -0.5) * self.rope.attn_softmax_mul
+        else:
+            self.softmax_scale = None
 
     def forward(
         self,
@@ -205,14 +257,20 @@ class MLAAttention(nn.Module):
 
         drop_p = self.attn_dropout if self.training else 0.0
         if past_len == 0:
-            out = F.scaled_dot_product_attention(q_full, k_full, v, is_causal=True, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q_full, k_full, v, is_causal=True, dropout_p=drop_p, scale=self.softmax_scale
+            )
         elif seq_len == 1:
-            out = F.scaled_dot_product_attention(q_full, k_full, v, is_causal=False, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q_full, k_full, v, is_causal=False, dropout_p=drop_p, scale=self.softmax_scale
+            )
         else:
             q_pos = torch.arange(past_len, past_len + seq_len, device=x.device)
             k_pos = torch.arange(0, total_kv, device=x.device)
             mask = k_pos[None, :] <= q_pos[:, None]
-            out = F.scaled_dot_product_attention(q_full, k_full, v, attn_mask=mask, dropout_p=drop_p)
+            out = F.scaled_dot_product_attention(
+                q_full, k_full, v, attn_mask=mask, dropout_p=drop_p, scale=self.softmax_scale
+            )
 
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.n_heads * self.v_head_dim)
         return self.o_proj(out), present_kv

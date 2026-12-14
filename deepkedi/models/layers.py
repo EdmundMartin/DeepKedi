@@ -51,27 +51,120 @@ class AdaRMSNorm(nn.Module):
         return h * (1.0 + gamma) + beta
 
 
-class RotaryEmbedding(nn.Module):
-    """Precomputed Rotary Positional Embeddings (RoPE) with dynamic sequence extension."""
+def yarn_get_mscale(scale: float = 1.0, mscale: float = 1.0) -> float:
+    """DeepSeek-V3 / Peng et al. (2023) YaRN attention temperature factor."""
+    if scale <= 1.0 or mscale <= 0.0:
+        return 1.0
+    return 0.1 * mscale * math.log(scale) + 1.0
 
-    def __init__(self, dim: int, max_seq_len: int = 2048, base: float = 10000.0) -> None:
+
+def _yarn_find_correction_dim(
+    num_rotations: float, dim: int, base: float, max_position_embeddings: int
+) -> float:
+    return (dim * math.log(max_position_embeddings / (num_rotations * 2.0 * math.pi))) / (
+        2.0 * math.log(base)
+    )
+
+
+def yarn_find_correction_range(
+    beta_fast: float, beta_slow: float, dim: int, base: float, max_position_embeddings: int
+) -> tuple[int, int]:
+    """Return ``(low, high)`` frequency indices bounding the YaRN NTK-by-parts ramp."""
+    low = math.floor(_yarn_find_correction_dim(beta_fast, dim, base, max_position_embeddings))
+    high = math.ceil(_yarn_find_correction_dim(beta_slow, dim, base, max_position_embeddings))
+    return max(low, 0), min(high, dim - 1)
+
+
+class RotaryEmbedding(nn.Module):
+    """Precomputed Rotary Positional Embeddings (RoPE) with YaRN / Linear / NTK context scaling.
+
+    All buffers are non-persistent so existing checkpoints can switch ``scaling_type`` and
+    ``scaling_factor`` (e.g. enabling YaRN to extend 2K -> 8K/32K) without modifying weights.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        max_seq_len: int = 2048,
+        base: float = 10000.0,
+        scaling_type: str = "none",
+        scaling_factor: float = 1.0,
+        original_max_seq_len: int | None = None,
+        beta_fast: float = 32.0,
+        beta_slow: float = 1.0,
+        mscale: float = 1.0,
+        mscale_all_dim: float = 1.0,
+    ) -> None:
         super().__init__()
         assert dim % 2 == 0, f"RoPE dim must be even, got {dim}"
         self.dim = dim
         self.base = base
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
+        self.scaling_type = scaling_type
+        self.scaling_factor = float(scaling_factor)
+        self.original_max_seq_len = int(original_max_seq_len or max_seq_len)
+        self.beta_fast = float(beta_fast)
+        self.beta_slow = float(beta_slow)
+        self.mscale_param = float(mscale)
+        self.mscale_all_dim = float(mscale_all_dim)
+
+        inv_freq, cos_sin_scale, attn_softmax_mul = self._compute_inv_freq()
+        self.cos_sin_scale = cos_sin_scale
+        self.attn_softmax_mul = attn_softmax_mul
+
         self.register_buffer("inv_freq", inv_freq, persistent=False)
         self._max_cached = 0
         self.register_buffer("cos_cached", torch.empty(0), persistent=False)
         self.register_buffer("sin_cached", torch.empty(0), persistent=False)
         self._build_cache(max_seq_len, device=inv_freq.device)
 
+    def _compute_inv_freq(self) -> tuple[torch.Tensor, float, float]:
+        """Compute inverse frequencies, rotary cos/sin mscale, and SDPA softmax multiplier."""
+        half_idx = torch.arange(0, self.dim, 2, dtype=torch.float32)
+        freq_extra = 1.0 / (self.base ** (half_idx / self.dim))
+        s = self.scaling_factor
+
+        if self.scaling_type == "none" or s <= 1.0:
+            return freq_extra, 1.0, 1.0
+
+        if self.scaling_type == "linear":
+            return freq_extra / s, 1.0, 1.0
+
+        if self.scaling_type == "ntk":
+            ntk_base = self.base * (s ** (self.dim / max(self.dim - 2, 2)))
+            inv_freq = 1.0 / (ntk_base ** (half_idx / self.dim))
+            return inv_freq, 1.0, 1.0
+
+        if self.scaling_type == "yarn":
+            freq_inter = freq_extra / s
+            low, high = yarn_find_correction_range(
+                self.beta_fast, self.beta_slow, self.dim, self.base, self.original_max_seq_len
+            )
+            span = max(float(high - low), 1e-3)
+            ramp = torch.clamp(
+                (torch.arange(self.dim // 2, dtype=torch.float32) - low) / span, 0.0, 1.0
+            )
+            # ramp == 0 -> keep high-freq extrapolation; ramp == 1 -> low-freq interpolation
+            inv_freq = freq_inter * ramp + freq_extra * (1.0 - ramp)
+
+            if self.mscale_all_dim > 0.0:
+                # DeepSeek-V3 style: apply mscale_all_dim^2 uniformly to full QK^T softmax scale
+                # (covers both nope and rope parts in MLA), and ratio to cos/sin.
+                m_all = yarn_get_mscale(s, self.mscale_all_dim)
+                m_rot = yarn_get_mscale(s, self.mscale_param) / m_all
+                return inv_freq, m_rot, m_all * m_all
+
+            # Standard Peng et al. YaRN: apply mscale directly to cos/sin (scales Q_rope & K_rope)
+            m_rot = yarn_get_mscale(s, self.mscale_param)
+            return inv_freq, m_rot, 1.0
+
+        raise ValueError(f"Unknown rope_scaling_type: {self.scaling_type!r}")
+
     def _build_cache(self, seq_len: int, device: torch.device) -> None:
         t = torch.arange(seq_len, device=device, dtype=torch.float32)
         freqs = torch.outer(t, self.inv_freq.to(device))
         emb = torch.cat([freqs, freqs], dim=-1)
-        self.cos_cached = emb.cos()
-        self.sin_cached = emb.sin()
+        self.cos_cached = emb.cos() * self.cos_sin_scale
+        self.sin_cached = emb.sin() * self.cos_sin_scale
         self._max_cached = seq_len
 
     def forward(

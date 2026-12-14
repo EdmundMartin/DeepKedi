@@ -122,6 +122,15 @@ def main() -> None:
     parser.add_argument("--dtype", type=str, default="bf16", choices=["bf16", "fp16", "fp32"])
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile (recommended on H100/B200/5090).")
     parser.add_argument("--grad-checkpointing", action="store_true")
+    parser.add_argument(
+        "--rope-scaling",
+        type=str,
+        default="none",
+        choices=["none", "linear", "ntk", "yarn"],
+        help="Optional RoPE context-extension scaling (use 'yarn' when extending seq_len beyond base ctx).",
+    )
+    parser.add_argument("--rope-scaling-factor", type=float, default=None, help="Override scaling factor (default seq_len / orig_ctx).")
+    parser.add_argument("--rope-orig-max-seq-len", type=int, default=None, help="Original pretraining context length for YaRN.")
 
     # Logging & checkpointing
     parser.add_argument("--log-interval", type=int, default=10)
@@ -170,7 +179,15 @@ def main() -> None:
             return
         assert args.init_from is not None, "--init-from checkpoint required for --stage sft_rl"
         model = load_checkpoint(args.init_from, device=device)
-        model.cfg.max_seq_len = max(model.cfg.max_seq_len, args.seq_len)
+        if args.rope_scaling != "none":
+            model.configure_rope_scaling(
+                max_seq_len=max(model.cfg.max_seq_len, args.seq_len),
+                scaling_type=args.rope_scaling,
+                scaling_factor=args.rope_scaling_factor,
+                original_max_seq_len=args.rope_orig_max_seq_len,
+            )
+        else:
+            model.cfg.max_seq_len = max(model.cfg.max_seq_len, args.seq_len)
         model.grad_checkpointing = args.grad_checkpointing
 
         print("[RunPod Stage 3] Streaming real multi-domain SFT mixture (SmolTalk + Tulu-3 + OpenCodeInstruct + Hermes Tools)...")
@@ -219,7 +236,21 @@ def main() -> None:
         if is_master:
             print(f"[RunPod] Initializing model weights from {args.init_from} (stage={args.stage})...")
         raw_model = load_checkpoint(args.init_from, device=device)
-        raw_model.cfg.max_seq_len = max(raw_model.cfg.max_seq_len, args.seq_len)
+        if args.rope_scaling != "none":
+            raw_model.configure_rope_scaling(
+                max_seq_len=max(raw_model.cfg.max_seq_len, args.seq_len),
+                scaling_type=args.rope_scaling,
+                scaling_factor=args.rope_scaling_factor,
+                original_max_seq_len=args.rope_orig_max_seq_len,
+            )
+            if is_master:
+                print(
+                    f"[RunPod] Enabled RoPE scaling='{args.rope_scaling}' "
+                    f"(factor={raw_model.cfg.attention.rope_scaling_factor:.2f}, "
+                    f"orig_ctx={raw_model.cfg.attention.rope_original_max_seq_len} -> {raw_model.cfg.max_seq_len})"
+                )
+        else:
+            raw_model.cfg.max_seq_len = max(raw_model.cfg.max_seq_len, args.seq_len)
     else:
         if args.smoke_tiny:
             from deepkedi.models import build_arch_config

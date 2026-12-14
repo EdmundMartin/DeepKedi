@@ -12,6 +12,7 @@ import yaml
 AttentionType = Literal["gqa", "mla", "gla", "hybrid_gla_gqa"]
 FFNType = Literal["swiglu", "moe"]
 ResidualType = Literal["standard", "mhc"]
+RopeScalingType = Literal["none", "linear", "ntk", "yarn"]
 
 
 @dataclass
@@ -34,6 +35,14 @@ class AttentionConfig:
     head_dim: int = 64
     qk_norm: bool = True
     rope_theta: float = 10000.0
+    # RoPE context-extension scaling (supports DeepSeek-V3 style YaRN, Linear PI, NTK)
+    rope_scaling_type: RopeScalingType = "none"
+    rope_scaling_factor: float = 1.0
+    rope_original_max_seq_len: int | None = None
+    yarn_beta_fast: float = 32.0
+    yarn_beta_slow: float = 1.0
+    yarn_mscale: float = 1.0
+    yarn_mscale_all_dim: float = 1.0
     attn_dropout: float = 0.0
     # Sliding window (None = full causal)
     sliding_window: int | None = None

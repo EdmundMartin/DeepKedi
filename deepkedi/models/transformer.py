@@ -183,6 +183,59 @@ class DeepKediForCausalLM(nn.Module):
         self.lm_head = new_head
         self.cfg.vocab_size = new_vocab_size
 
+    def configure_rope_scaling(
+        self,
+        max_seq_len: int,
+        scaling_type: str = "yarn",
+        scaling_factor: float | None = None,
+        original_max_seq_len: int | None = None,
+        beta_fast: float = 32.0,
+        beta_slow: float = 1.0,
+        mscale: float = 1.0,
+        mscale_all_dim: float = 1.0,
+    ) -> None:
+        """Enable or update RoPE context scaling (YaRN / Linear / NTK) in-place without touching weights."""
+        orig_len = int(
+            original_max_seq_len
+            or self.cfg.attention.rope_original_max_seq_len
+            or self.cfg.max_seq_len
+        )
+        factor = float(scaling_factor) if scaling_factor is not None else max(1.0, max_seq_len / orig_len)
+        self.cfg.max_seq_len = int(max_seq_len)
+        self.cfg.attention.rope_scaling_type = scaling_type  # type: ignore[assignment]
+        self.cfg.attention.rope_scaling_factor = factor
+        self.cfg.attention.rope_original_max_seq_len = orig_len
+        self.cfg.attention.yarn_beta_fast = float(beta_fast)
+        self.cfg.attention.yarn_beta_slow = float(beta_slow)
+        self.cfg.attention.yarn_mscale = float(mscale)
+        self.cfg.attention.yarn_mscale_all_dim = float(mscale_all_dim)
+
+        for mod in self.modules():
+            if isinstance(mod, (GQAAttention, MLAAttention)):
+                mod.configure_rope(self.cfg.attention, max_seq_len=self.cfg.max_seq_len)
+
+    def enable_yarn(
+        self,
+        max_seq_len: int,
+        factor: float | None = None,
+        original_max_seq_len: int | None = None,
+        beta_fast: float = 32.0,
+        beta_slow: float = 1.0,
+        mscale: float = 1.0,
+        mscale_all_dim: float = 1.0,
+    ) -> None:
+        """Convenience wrapper to extend context length with DeepSeek-V3 YaRN in-place."""
+        self.configure_rope_scaling(
+            max_seq_len=max_seq_len,
+            scaling_type="yarn",
+            scaling_factor=factor,
+            original_max_seq_len=original_max_seq_len,
+            beta_fast=beta_fast,
+            beta_slow=beta_slow,
+            mscale=mscale,
+            mscale_all_dim=mscale_all_dim,
+        )
+
     def _run_block(
         self,
         block: nn.Module,

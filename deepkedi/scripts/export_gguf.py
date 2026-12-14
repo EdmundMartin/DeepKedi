@@ -143,6 +143,20 @@ def export_to_gguf(
     writer.add_head_count_kv(cfg.attention.n_heads if is_mla_moe else cfg.attention.n_kv_heads)
     writer.add_layer_norm_rms_eps(cfg.rms_norm_eps)
     writer.add_rope_freq_base(cfg.attention.rope_theta)
+    if cfg.attention.rope_scaling_type != "none" and cfg.attention.rope_scaling_factor > 1.0:
+        orig_ctx = int(cfg.attention.rope_original_max_seq_len or cfg.max_seq_len)
+        if cfg.attention.rope_scaling_type == "yarn":
+            writer.add_rope_scaling_type(gguf.RopeScalingType.YARN)
+            writer.add_rope_scaling_factor(float(cfg.attention.rope_scaling_factor))
+            writer.add_rope_scaling_orig_ctx_len(orig_ctx)
+            writer.add_rope_scaling_yarn_beta_fast(float(cfg.attention.yarn_beta_fast))
+            writer.add_rope_scaling_yarn_beta_slow(float(cfg.attention.yarn_beta_slow))
+            if cfg.attention.yarn_mscale_all_dim > 0.0:
+                writer.add_rope_scaling_yarn_log_mul(0.1 * float(cfg.attention.yarn_mscale_all_dim))
+        elif cfg.attention.rope_scaling_type == "linear":
+            writer.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+            writer.add_rope_scaling_factor(float(cfg.attention.rope_scaling_factor))
+            writer.add_rope_scaling_orig_ctx_len(orig_ctx)
     if cfg.logit_softcap > 0.0:
         writer.add_final_logit_softcapping(cfg.logit_softcap)
 
