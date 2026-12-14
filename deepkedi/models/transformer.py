@@ -490,6 +490,7 @@ class DeepKediForCausalLM(nn.Module):
         temperature: float = 0.7,
         top_p: float = 0.9,
         top_k: int = 0,
+        repetition_penalty: float = 1.0,
         stop_token_ids: set[int] | None = None,
         num_loops: int | None = None,
     ) -> torch.Tensor:
@@ -510,6 +511,14 @@ class DeepKediForCausalLM(nn.Module):
             out = self(cur_in, past_key_values=past_kv, use_cache=True, num_loops=num_loops)
             past_kv = out.past_key_values
             next_logits = out.logits[:, -1, :].float()
+
+            if repetition_penalty != 1.0:
+                for b_idx in range(generated.size(0)):
+                    prev_ids = generated[b_idx].unique()
+                    scores = next_logits[b_idx, prev_ids]
+                    next_logits[b_idx, prev_ids] = torch.where(
+                        scores > 0, scores / repetition_penalty, scores * repetition_penalty
+                    )
 
             if temperature <= 0.0:
                 next_token = torch.argmax(next_logits, dim=-1, keepdim=True)

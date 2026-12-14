@@ -22,6 +22,17 @@ from huggingface_hub.utils import HfHubHTTPError
 from deepkedi.config import ModelConfig
 
 
+def _load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 def _build_model_card(cfg: ModelConfig, repo_id: str, extra_notes: str = "") -> str:
     eff_depth = cfg.effective_depth
     moe_desc = (
@@ -74,12 +85,25 @@ def main() -> None:
     parser.add_argument("--tokenizer-dir", type=str, required=True, help="Tokenizer directory to include in repo.")
     parser.add_argument("--repo-id", type=str, required=True, help="Target HF model repo, e.g. username/DeepKedi-216M-A98M-MLA-MoE.")
     parser.add_argument("--gguf-path", type=str, default=None, help="Optional .gguf file to upload alongside safetensors.")
+    parser.add_argument("--readme-path", type=str, default=None, help="Optional custom README.md model card path.")
+    parser.add_argument(
+        "--extra-file",
+        type=str,
+        action="append",
+        default=[],
+        help="Optional extra file(s) to include in repo root (e.g. banner image).",
+    )
     parser.add_argument("--path-in-repo", type=str, default="", help="Optional subfolder inside the HF repo (e.g. 'stage1').")
     parser.add_argument("--private", action="store_true", help="Create repo as private if creating automatically.")
     parser.add_argument("--commit-message", type=str, default="Upload DeepKedi checkpoint")
     args = parser.parse_args()
 
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    _load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    token = (
+        os.environ.get("DK_HF_TOKEN")
+        or os.environ.get("HF_TOKEN")
+        or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    )
     api = HfApi(token=token)
 
     ckpt_dir = Path(args.checkpoint_dir)
@@ -112,10 +136,20 @@ def main() -> None:
                 if tok_file.is_file():
                     (stage / tok_file.name).write_bytes(tok_file.read_bytes())
 
+            for extra in args.extra_file:
+                ep = Path(extra)
+                if ep.exists():
+                    (stage / ep.name).write_bytes(ep.read_bytes())
+
             if not args.path_in_repo:
-                (stage / "README.md").write_text(
-                    _build_model_card(cfg, args.repo_id), encoding="utf-8"
-                )
+                if args.readme_path:
+                    (stage / "README.md").write_text(
+                        Path(args.readme_path).read_text(encoding="utf-8"), encoding="utf-8"
+                    )
+                else:
+                    (stage / "README.md").write_text(
+                        _build_model_card(cfg, args.repo_id), encoding="utf-8"
+                    )
 
             api.upload_folder(
                 folder_path=str(stage),
