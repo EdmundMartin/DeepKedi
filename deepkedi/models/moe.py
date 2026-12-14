@@ -87,15 +87,34 @@ class DeepSeekMoE(nn.Module):
     def _routed_decode_small(
         self, x_flat: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor
     ) -> torch.Tensor:
-        """Exact sparse gather path for tiny decode batches (N <= 64, e.g. T=1 generation)."""
+        """Exact sparse gather path for tiny decode batches (N <= 2, e.g. T=1 generation)."""
         # Gather only the top_k active expert weights per token: [N, K, D, 2H] / [N, K, H, D]
-        w_gu = self.w_gate_up[topk_idx]  # [N, K, D, 2H]
-        w_dn = self.w_down[topk_idx]  # [N, K, H, D]
+        w_gu = self.w_gate_up[topk_idx].to(x_flat.dtype)  # [N, K, D, 2H]
+        w_dn = self.w_down[topk_idx].to(x_flat.dtype)  # [N, K, H, D]
         gate_up = torch.einsum("nd,nkdh->nkh", x_flat, w_gu)
         gate, up = gate_up.chunk(2, dim=-1)
         act = F.silu(gate) * up
         exp_out = torch.einsum("nkh,nkhd->nkd", act, w_dn)
         return (exp_out * topk_weights.to(exp_out.dtype).unsqueeze(-1)).sum(dim=1)
+
+    def _routed_eval_exact(
+        self, x_flat: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor
+    ) -> torch.Tensor:
+        """Exact zero-drop, zero-weight-copy dispatch for eval/prefill (not training)."""
+        out = x_flat.new_zeros(x_flat.shape)
+        w_dtype = x_flat.dtype
+        for e in range(self.num_routed_experts):
+            tok_idx, k_pos = torch.where(topk_idx == e)
+            if tok_idx.numel() == 0:
+                continue
+            x_e = x_flat[tok_idx]
+            gate_up = x_e @ self.w_gate_up[e].to(w_dtype)
+            gate, up = gate_up.chunk(2, dim=-1)
+            act = F.silu(gate) * up
+            y_e = act @ self.w_down[e].to(w_dtype)
+            w_e = topk_weights[tok_idx, k_pos].to(w_dtype).unsqueeze(-1)
+            out.index_add_(0, tok_idx, y_e * w_e)
+        return out
 
     def _routed_batched_bmm(
         self, x_flat: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor
@@ -197,9 +216,15 @@ class DeepSeekMoE(nn.Module):
             p_i = probs.mean(dim=0)
             aux_loss = aux_loss + self.aux_load_balance_coef * self.num_routed_experts * (f_i * p_i).sum()
 
-        # Dispatch routed experts: tiny decode uses exact sparse gather; training/prefill uses fused bmm
-        if n_tokens <= 64 and not self.training:
-            routed_out = self._routed_decode_small(x_flat, topk_idx, topk_weights)
+        # Dispatch routed experts:
+        # - training: zero-graph-break capacity-padded batched bmm (torch.compile friendly)
+        # - eval decode (N <= 2): exact sparse weight gather (reads only top_k experts)
+        # - eval prefill / batch (N > 2): exact per-expert loop (zero drop, zero weight copy)
+        if not self.training:
+            if n_tokens <= 2:
+                routed_out = self._routed_decode_small(x_flat, topk_idx, topk_weights)
+            else:
+                routed_out = self._routed_eval_exact(x_flat, topk_idx, topk_weights)
         else:
             routed_out = self._routed_batched_bmm(x_flat, topk_idx, topk_weights)
 

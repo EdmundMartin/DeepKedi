@@ -438,7 +438,12 @@ def cmd_logs(a) -> None:
 def cmd_pull(a) -> None:
     import shutil
 
-    d = _download(a.run, a.runs_repo, ["**"])
+    patterns = (
+        ["checkpoint_*/*", "tokenizer/*", "*.gguf", "*.jsonl", "*.out", "grpo/**", "sft/**"]
+        if getattr(a, "weights_only", False)
+        else ["**"]
+    )
+    d = _download(a.run, a.runs_repo, patterns)
     out = Path("checkpoints") / a.run
     out.mkdir(parents=True, exist_ok=True)
     for f in sorted(d.rglob("*")):
@@ -535,6 +540,7 @@ def main() -> None:
             p.add_argument("--lines", type=int, default=30)
         else:
             p.add_argument("--overwrite", action="store_true")
+            p.add_argument("--weights-only", action="store_true", help="Skip large latest/trainer_state.pt optimizer checkpoints")
         p.set_defaults(fn=fn)
 
     load_dotenv()

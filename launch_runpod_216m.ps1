@@ -13,7 +13,7 @@
 param(
     [ValidateSet("stage1", "stage2", "stage3")]
     [string]$Stage = "stage1",
-    [ValidateSet("H100", "5090", "4090", "H200", "PRO6000", "B200")]
+    [ValidateSet("H100", "A40", "L40S", "5090", "4090", "H200", "PRO6000", "B200")]
     [string]$GpuProfile = "H100",
     [ValidateSet("SECURE", "COMMUNITY")]
     [string]$Cloud = "SECURE",
@@ -33,9 +33,27 @@ switch ($GpuProfile) {
         $S1Tokens = $(if ($Cloud -eq "SECURE") { "5800000000" } else { "9600000000" })
         $S2Tokens = $(if ($Cloud -eq "SECURE") { "1500000000" } else { "2400000000" })
         $S1Hours  = $(if ($Cloud -eq "SECURE") { "3.2" } else { "5.5" })
-        $S2Hours  = $(if ($Cloud -eq "SECURE") { "0.9" } else { "1.5" })
+        $S2Hours  = $(if ($Cloud -eq "SECURE") { "1.8" } else { "2.8" })
         $S3Hours  = $(if ($Cloud -eq "SECURE") { "0.8" } else { "1.1" })
         $MB = "32"; $GA = "8"
+    }
+    "A40" {
+        $Gpus = @("NVIDIA A40")
+        $S1Tokens = "5800000000"
+        $S2Tokens = "1500000000"
+        $S1Hours  = "24.0"
+        $S2Hours  = "8.5"
+        $S3Hours  = "3.0"
+        $MB = "16"; $GA = "16"
+    }
+    "L40S" {
+        $Gpus = @("NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation", "NVIDIA A40")
+        $S1Tokens = "5800000000"
+        $S2Tokens = "1500000000"
+        $S1Hours  = "14.0"
+        $S2Hours  = "6.0"
+        $S3Hours  = "2.0"
+        $MB = "16"; $GA = "16"
     }
     "5090" {
         $Gpus = @("NVIDIA GeForce RTX 5090")
@@ -111,7 +129,7 @@ if ($Stage -eq "stage1") {
         "--disk", "100",
         "--sync-minutes", "20",
         "--max-hours", $S2Hours,
-        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 5e-4 --muon-lr 1.0e-3 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
+        "--train-args", "--preset deepkedi-216m-a98m-mla-moe --stage anneal --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S2Tokens --optimizer muon_adamw --lr 3e-4 --muon-lr 6e-4 --min-lr-ratio 0.02 --schedule wsd --dtype bf16 --compile$ExtraTrainFlags"
     )
     if ($DataRepo) {
         $ArgsList += @("--data-repo", $DataRepo, "--data-subdir", "stage2")
