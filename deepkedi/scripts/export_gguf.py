@@ -168,7 +168,7 @@ def export_to_gguf(
         writer.add_value_length_mla(cfg.attention.v_head_dim)
         writer.add_kv_lora_rank(cfg.attention.kv_lora_rank)
         writer.add_rope_dimension_count(cfg.attention.rope_head_dim)
-        writer.add_leading_dense_block_count(0)
+        writer.add_leading_dense_block_count(cfg.moe.first_k_dense_replace)
         writer.add_expert_count(cfg.moe.num_routed_experts)
         writer.add_expert_used_count(cfg.moe.top_k)
         writer.add_expert_shared_count(cfg.moe.num_shared_experts)
@@ -227,22 +227,29 @@ def export_to_gguf(
             _add(f"{prefix}.attn_v_b.weight", v_b)
             _add(f"{prefix}.attn_output.weight", attn.o_proj.weight)
 
-            # Fine-Grained MoE: router + aux-free bias + shared expert + stacked routed experts
-            moe = block.ffn
-            _add(f"{prefix}.ffn_gate_inp.weight", moe.router.weight, force_f32=True)
-            _add(f"{prefix}.exp_probs_b.bias", moe.expert_bias, force_f32=True)
+            if block.is_moe:
+                # Fine-Grained MoE: router + aux-free bias + shared expert + stacked routed experts
+                moe = block.ffn
+                _add(f"{prefix}.ffn_gate_inp.weight", moe.router.weight, force_f32=True)
+                _add(f"{prefix}.exp_probs_b.bias", moe.expert_bias, force_f32=True)
 
-            if moe.shared_expert is not None:
-                s_gate, s_up = moe.shared_expert.w_gate_up.weight.chunk(2, dim=0)
-                _add(f"{prefix}.ffn_gate_shexp.weight", s_gate)
-                _add(f"{prefix}.ffn_up_shexp.weight", s_up)
-                _add(f"{prefix}.ffn_down_shexp.weight", moe.shared_expert.w_down.weight)
+                if moe.shared_expert is not None:
+                    s_gate, s_up = moe.shared_expert.w_gate_up.weight.chunk(2, dim=0)
+                    _add(f"{prefix}.ffn_gate_shexp.weight", s_gate)
+                    _add(f"{prefix}.ffn_up_shexp.weight", s_up)
+                    _add(f"{prefix}.ffn_down_shexp.weight", moe.shared_expert.w_down.weight)
 
-            # Batched 3D routed expert weights: w_gate_up [E, D, 2H] -> gate/up [E, H, D]; w_down [E, H, D] -> [E, D, H]
-            g_all, u_all = moe.w_gate_up.detach().chunk(2, dim=-1)
-            _add(f"{prefix}.ffn_gate_exps.weight", g_all.transpose(1, 2).contiguous())
-            _add(f"{prefix}.ffn_up_exps.weight", u_all.transpose(1, 2).contiguous())
-            _add(f"{prefix}.ffn_down_exps.weight", moe.w_down.detach().transpose(1, 2).contiguous())
+                # Batched 3D routed expert weights: w_gate_up [E, D, 2H] -> gate/up [E, H, D]; w_down [E, H, D] -> [E, D, H]
+                g_all, u_all = moe.w_gate_up.detach().chunk(2, dim=-1)
+                _add(f"{prefix}.ffn_gate_exps.weight", g_all.transpose(1, 2).contiguous())
+                _add(f"{prefix}.ffn_up_exps.weight", u_all.transpose(1, 2).contiguous())
+                _add(f"{prefix}.ffn_down_exps.weight", moe.w_down.detach().transpose(1, 2).contiguous())
+            else:
+                # Leading dense SwiGLU block (matches llama.cpp deepseek2 leading_dense_block_count)
+                d_gate, d_up = block.ffn.w_gate_up.weight.chunk(2, dim=0)
+                _add(f"{prefix}.ffn_gate.weight", d_gate)
+                _add(f"{prefix}.ffn_up.weight", d_up)
+                _add(f"{prefix}.ffn_down.weight", block.ffn.w_down.weight)
         else:
             # Standard Dense Llama GGUF
             attn = block.attn

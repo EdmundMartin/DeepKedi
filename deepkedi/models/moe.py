@@ -203,13 +203,15 @@ class DeepSeekMoE(nn.Module):
                 self.expert_bias.add_(self.bias_update_speed * sign_delta)
                 self.expert_bias.sub_(self.expert_bias.mean())
 
-        # Optional tiny router z-loss + optional classic aux load balance loss
+        # Optional sigmoid-safe router logit regularization & DeepSeek-V3 aux load balance loss.
+        # Note: use symmetric logits^2 (not logsumexp^2) for sigmoid gating so unused experts
+        # are never pushed to -30 where sigmoid saturates to 0 with vanishing gradients!
         aux_loss = x.new_zeros((), dtype=torch.float32)
         if self.training and self.router_z_loss_coef > 0.0:
-            z_loss = torch.logsumexp(logits, dim=-1).pow(2).mean()
+            z_loss = logits.pow(2).mean()
             aux_loss = aux_loss + self.router_z_loss_coef * z_loss
         if self.training and self.aux_load_balance_coef > 0.0:
-            probs = F.softmax(logits, dim=-1)
+            probs = scores / (scores.sum(dim=-1, keepdim=True) + 1e-8)
             f_i = F.one_hot(topk_idx.reshape(-1), num_classes=self.num_routed_experts).float().sum(dim=0) / (
                 n_tokens * self.top_k
             )

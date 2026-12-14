@@ -70,6 +70,7 @@ class MoEConfig:
     num_routed_experts: int = 8
     num_shared_experts: int = 1
     top_k: int = 2
+    first_k_dense_replace: int = 0  # Leading dense SwiGLU layers before MoE (DeepSeek-V3 / LittleKedi style)
     expert_intermediate_size: int | None = None  # Auto-derived if None
     shared_intermediate_size: int | None = None
     use_aux_free_balancing: bool = True

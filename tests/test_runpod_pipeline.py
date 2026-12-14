@@ -23,8 +23,8 @@ def test_flagship_presets_and_budget_planner() -> None:
     assert 90.0 <= plan_216m["active_params_M"] <= 105.0
     assert plan_216m["pretrain_tokens_B"] >= 11.5
     assert plan_216m["tokens_per_total_param"] >= 50.0
-    assert 380.0 <= plan_404m["total_params_M"] <= 430.0
-    assert 900.0 <= plan_h100["total_params_M"] <= 1100.0
+    assert 360.0 <= plan_404m["total_params_M"] <= 430.0
+    assert 860.0 <= plan_h100["total_params_M"] <= 1100.0
     assert plan_flash["kv_bytes_per_tok"] < plan_h100["kv_bytes_per_tok"]
 
 

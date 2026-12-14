@@ -57,7 +57,7 @@ class TransformerBlock(nn.Module):
             rms_norm_eps=cfg.rms_norm_eps,
         )
 
-        self.is_moe = cfg.ffn_type == "moe"
+        self.is_moe = (cfg.ffn_type == "moe") and (layer_idx >= cfg.moe.first_k_dense_replace)
         if self.is_moe:
             self.ffn: nn.Module = DeepSeekMoE(
                 d_model=cfg.d_model,
