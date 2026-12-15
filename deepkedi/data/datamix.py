@@ -25,6 +25,7 @@ from pathlib import Path
 import queue
 import random
 import threading
+import time
 from typing import Any, Iterator
 
 import numpy as np
@@ -235,9 +236,215 @@ STAGE2_ANNEAL_MIX: list[DataSourceSpec] = [
     ),
 ]
 
+# ------------------------------------------------------------------
+# V2 25B+ Scale Curricula (48% General+Wiki / 20% Science / 16% Code / 16% Math)
+# Uses FineWeb-Edu sample-100BT + Wikipedia so every source has multi-billion unique tokens.
+# ------------------------------------------------------------------
+
+STAGE1_V2_25B_MIX: list[DataSourceSpec] = [
+    # General Educational Web + Encyclopedia (48%)
+    DataSourceSpec(
+        name="fineweb_edu_100bt",
+        domain="general",
+        repo="HuggingFaceFW/fineweb-edu",
+        config="sample-100BT",
+        split="train",
+        weight=0.42,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="wikipedia_en",
+        domain="general",
+        repo="wikimedia/wikipedia",
+        config="20231101.en",
+        split="train",
+        weight=0.06,
+        kind="text",
+        text_col="text",
+    ),
+    # Science & Structured Textbooks (20%)
+    DataSourceSpec(
+        name="cosmopedia_v2",
+        domain="science",
+        repo="HuggingFaceTB/smollm-corpus",
+        config="cosmopedia-v2",
+        split="train",
+        weight=0.15,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="cosmopedia_openstax",
+        domain="science",
+        repo="HuggingFaceTB/cosmopedia",
+        config="openstax",
+        split="train",
+        weight=0.05,
+        kind="text",
+        text_col="text",
+    ),
+    # Code (16%)
+    DataSourceSpec(
+        name="codeparrot_clean",
+        domain="code",
+        repo="codeparrot/codeparrot-clean",
+        config=None,
+        split="train",
+        weight=0.08,
+        kind="code_content",
+        text_col="content",
+    ),
+    DataSourceSpec(
+        name="nvidia_opencodeinstruct",
+        domain="code",
+        repo="nvidia/OpenCodeInstruct",
+        config=None,
+        split="train",
+        weight=0.06,
+        kind="code_instruct",
+    ),
+    DataSourceSpec(
+        name="codefeedback_multilang",
+        domain="code",
+        repo="m-a-p/CodeFeedback-Filtered-Instruction",
+        config=None,
+        split="train",
+        weight=0.02,
+        kind="code_qa",
+    ),
+    # Math (16%)
+    DataSourceSpec(
+        name="finemath_4plus",
+        domain="math",
+        repo="HuggingFaceTB/finemath",
+        config="finemath-4plus",
+        split="train",
+        weight=0.11,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="infiwebmath_4plus",
+        domain="math",
+        repo="HuggingFaceTB/finemath",
+        config="infiwebmath-4plus",
+        split="train",
+        weight=0.05,
+        kind="text",
+        text_col="text",
+    ),
+]
+
+STAGE2_V2_25B_MIX: list[DataSourceSpec] = [
+    # High-density Web + Encyclopedia + Native Chat (44%)
+    DataSourceSpec(
+        name="fineweb_edu_100bt",
+        domain="general",
+        repo="HuggingFaceFW/fineweb-edu",
+        config="sample-100BT",
+        split="train",
+        weight=0.22,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="wikipedia_en",
+        domain="general",
+        repo="wikimedia/wikipedia",
+        config="20231101.en",
+        split="train",
+        weight=0.06,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="smoltalk_chat",
+        domain="general",
+        repo="HuggingFaceTB/smoltalk",
+        config="all",
+        split="train",
+        weight=0.10,
+        kind="chat_messages",
+    ),
+    DataSourceSpec(
+        name="tulu3_chat",
+        domain="general",
+        repo="allenai/tulu-3-sft-mixture",
+        config=None,
+        split="train",
+        weight=0.06,
+        kind="chat_messages",
+    ),
+    # Science & University Textbooks (20%)
+    DataSourceSpec(
+        name="cosmopedia_openstax",
+        domain="science",
+        repo="HuggingFaceTB/cosmopedia",
+        config="openstax",
+        split="train",
+        weight=0.08,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="cosmopedia_stanford",
+        domain="science",
+        repo="HuggingFaceTB/cosmopedia",
+        config="stanford",
+        split="train",
+        weight=0.07,
+        kind="text",
+        text_col="text",
+    ),
+    DataSourceSpec(
+        name="cosmopedia_khanacademy",
+        domain="science",
+        repo="HuggingFaceTB/cosmopedia",
+        config="khanacademy",
+        split="train",
+        weight=0.05,
+        kind="text",
+        text_col="text",
+    ),
+    # Code (18%)
+    DataSourceSpec(
+        name="nvidia_opencodeinstruct",
+        domain="code",
+        repo="nvidia/OpenCodeInstruct",
+        config=None,
+        split="train",
+        weight=0.12,
+        kind="code_instruct",
+    ),
+    DataSourceSpec(
+        name="codeparrot_clean",
+        domain="code",
+        repo="codeparrot/codeparrot-clean",
+        config=None,
+        split="train",
+        weight=0.06,
+        kind="code_content",
+        text_col="content",
+    ),
+    # Math (18%)
+    DataSourceSpec(
+        name="finemath_4plus",
+        domain="math",
+        repo="HuggingFaceTB/finemath",
+        config="finemath-4plus",
+        split="train",
+        weight=0.18,
+        kind="text",
+        text_col="text",
+    ),
+]
+
 MIX_PRESETS: dict[str, list[DataSourceSpec]] = {
     "stage1_pretrain": STAGE1_PRETRAIN_MIX,
     "stage2_anneal": STAGE2_ANNEAL_MIX,
+    "stage1_v2_25b": STAGE1_V2_25B_MIX,
+    "stage2_v2_25b": STAGE2_V2_25B_MIX,
 }
 
 
@@ -303,21 +510,33 @@ def _stream_source(
     skip_docs: int = 0,
     seed: int = 42,
 ) -> Iterator[str]:
-    """Infinite-restart streaming iterator over a HuggingFace dataset source."""
+    """Infinite-restart streaming iterator with automatic retry on transient HTTP glitches."""
     epoch = 0
+    consecutive_errors = 0
     while True:
-        ds = load_dataset(spec.repo, name=spec.config, split=spec.split, streaming=True)
-        if skip_docs > 0 and epoch == 0:
-            ds = ds.skip(skip_docs)
-        skipped = 0
-        for row in ds:
-            doc = _extract_document(row, spec, tokenizer=tokenizer)
-            if doc is not None:
-                yield doc
-                skipped += 1
-        if skipped == 0:
-            raise RuntimeError(f"Data source {spec.name} ({spec.repo}) yielded zero documents!")
-        epoch += 1
+        try:
+            ds = load_dataset(spec.repo, name=spec.config, split=spec.split, streaming=True)
+            if epoch > 0 or consecutive_errors > 0:
+                ds = ds.shuffle(seed=seed + epoch * 97 + consecutive_errors * 13, buffer_size=256)
+            elif skip_docs > 0:
+                ds = ds.skip(skip_docs)
+            yielded = 0
+            for row in ds:
+                doc = _extract_document(row, spec, tokenizer=tokenizer)
+                if doc is not None:
+                    yield doc
+                    yielded += 1
+                    consecutive_errors = 0
+            if yielded == 0:
+                raise RuntimeError(f"Data source {spec.name} ({spec.repo}) yielded zero documents!")
+            epoch += 1
+        except Exception as exc:
+            consecutive_errors += 1
+            if consecutive_errors > 10:
+                raise RuntimeError(f"Data source {spec.name} failed 10 consecutive times: {exc}") from exc
+            wait_s = min(30, 3 * consecutive_errors)
+            print(f"[DataMix] Transient stream error on {spec.name} ({type(exc).__name__}); retrying in {wait_s}s...")
+            time.sleep(wait_s)
 
 
 def train_multidomain_tokenizer(
