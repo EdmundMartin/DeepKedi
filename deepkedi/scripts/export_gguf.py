@@ -43,6 +43,15 @@ def _neox_to_interleaved_perm(rope_dim: int) -> torch.Tensor:
     return idx
 
 
+_QUANT_TYPE_MAP: dict[str, gguf.GGMLQuantizationType] = {
+    "bf16": gguf.GGMLQuantizationType.BF16,
+    "q8_0": gguf.GGMLQuantizationType.Q8_0,
+    "q5_0": gguf.GGMLQuantizationType.Q5_0,
+    "q4_0": gguf.GGMLQuantizationType.Q4_0,
+    "q4_1": gguf.GGMLQuantizationType.Q4_1,
+}
+
+
 def _quantize_or_cast(arr: np.ndarray, out_type: str, is_1d_or_small: bool = False) -> tuple[np.ndarray, gguf.GGMLQuantizationType]:
     if is_1d_or_small or arr.ndim == 1:
         return arr.astype(np.float32), gguf.GGMLQuantizationType.F32
@@ -51,9 +60,10 @@ def _quantize_or_cast(arr: np.ndarray, out_type: str, is_1d_or_small: bool = Fal
     if out_type == "bf16":
         q = gguf.quants.quantize(arr.astype(np.float32), gguf.GGMLQuantizationType.BF16)
         return q, gguf.GGMLQuantizationType.BF16
-    if out_type == "q8_0" and arr.shape[-1] % 32 == 0:
-        q = gguf.quants.quantize(arr.astype(np.float32), gguf.GGMLQuantizationType.Q8_0)
-        return q, gguf.GGMLQuantizationType.Q8_0
+    if out_type in _QUANT_TYPE_MAP and arr.shape[-1] % 32 == 0:
+        qt = _QUANT_TYPE_MAP[out_type]
+        q = gguf.quants.quantize(arr.astype(np.float32), qt)
+        return q, qt
     return arr.astype(np.float16), gguf.GGMLQuantizationType.F16
 
 
@@ -281,7 +291,12 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", type=str, required=True)
     parser.add_argument("--tokenizer-dir", type=str, required=True)
     parser.add_argument("--output", type=str, required=True, help="Output .gguf file path.")
-    parser.add_argument("--out-type", type=str, default="q8_0", choices=["f16", "bf16", "q8_0", "f32"])
+    parser.add_argument(
+        "--out-type",
+        type=str,
+        default="q8_0",
+        choices=["f16", "bf16", "q8_0", "q5_0", "q4_0", "q4_1", "f32"],
+    )
     args = parser.parse_args()
 
     export_to_gguf(args.checkpoint_dir, args.tokenizer_dir, args.output, out_type=args.out_type)

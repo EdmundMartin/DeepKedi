@@ -139,7 +139,8 @@ def preview_instruct_samples(model, tok: DeepKediTokenizer, device: torch.device
         ),
     ]
     for title, msgs, tools in probes:
-        prompt_ids = tok.encode_prompt(msgs, tools=tools, add_generation_prompt=True)
+        prompt_text = tok.render_chat(msgs, tools=tools, add_generation_prompt=True, add_bos=True, add_eos=False)
+        prompt_ids = tok.encode(prompt_text, add_special_tokens=False)
         x = torch.tensor([prompt_ids], dtype=torch.long, device=device)
         with torch.no_grad():
             gen = model.generate(
@@ -176,6 +177,7 @@ def main() -> None:
     parser.add_argument("--save-every", type=int, default=50)
     parser.add_argument("--eval-every", type=int, default=50)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--preview-only", action="store_true", help="Load checkpoint_sft and run live chat/tool/code previews.")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -189,6 +191,13 @@ def main() -> None:
     if not (tok_dst / "tokenizer.json").exists():
         shutil.copytree(tok_src, tok_dst, dirs_exist_ok=True)
     tok = DeepKediTokenizer.from_pretrained(tok_dst)
+
+    if args.preview_only:
+        sft_ckpt = out_dir / "checkpoint_sft"
+        print(f"[Local SFT] Loading {sft_ckpt} onto {device} for preview...", flush=True)
+        model = load_checkpoint(sft_ckpt, device=device).to(torch.bfloat16).eval()
+        preview_instruct_samples(model, tok, device)
+        return
 
     latest_ckpt = out_dir / "latest"
     load_from = latest_ckpt if (args.resume and (latest_ckpt / "model.safetensors").exists()) else Path(args.base_checkpoint)

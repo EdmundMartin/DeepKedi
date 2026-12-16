@@ -134,8 +134,10 @@ class GRPOTrainer:
         self.tokenizer = tokenizer
         self.reward_fn = reward_fn
 
-        # Frozen reference policy for KL regularization
+        # Frozen reference policy for KL regularization (bf16 cuts VRAM & speeds up KL pass)
         self.ref_model = copy.deepcopy(self.model).to(self.device)
+        if cfg.dtype == "bf16" and self.device.type == "cuda":
+            self.ref_model = self.ref_model.to(torch.bfloat16)
         self.ref_model.eval()
         for p in self.ref_model.parameters():
             p.requires_grad_(False)
@@ -180,9 +182,9 @@ class GRPOTrainer:
                     [prompt_ids] * self.cfg.group_size, dtype=torch.long, device=self.device
                 )
 
-                # 1. Sample G rollouts
+                # 1. Sample G rollouts (under autocast for 2x faster ROCm/CUDA decoding)
                 self.model.eval()
-                with torch.no_grad():
+                with torch.no_grad(), get_autocast_ctx(self.cfg.dtype, self.device):
                     gen_ids = self.model.generate(
                         batch_prompts,
                         max_new_tokens=self.cfg.max_new_tokens,
@@ -259,9 +261,12 @@ class GRPOTrainer:
             }
             history.append(rec)
             if verbose and (step == 1 or step % 4 == 0 or step == self.cfg.steps):
+                el_m = (time.perf_counter() - t0) / 60.0
                 print(
                     f"  [GRPO] step {step:3d}/{self.cfg.steps} | reward={rec['mean_reward']:.3f} | "
-                    f"fmt={rec['format_valid_rate']:.2f} | ans_acc={rec['answer_acc']:.2f} | kl={rec['mean_kl']:.4f}"
+                    f"fmt={rec['format_valid_rate']:.2f} | ans_acc={rec['answer_acc']:.2f} | "
+                    f"kl={rec['mean_kl']:.4f} | {el_m:.1f}m",
+                    flush=True,
                 )
 
         wall_s = time.perf_counter() - t0

@@ -703,6 +703,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--mmlu-letter-batch", type=int, default=16)
     parser.add_argument("--resume", action="store_true", help="Skip sections already present in --output-json.")
+    parser.add_argument("--skip-mmlu", action="store_true", help="Skip 57-subject MMLU (faster zero-shot+code eval).")
     args = parser.parse_args()
 
     configure_rocm_env(enable_experimental_sdpa=True)
@@ -817,7 +818,7 @@ def main() -> None:
         _save()
 
     # 5. MMLU Full Official Test Split (14,042 questions: Cloze + 5-shot Letter)
-    if "mmlu" not in report:
+    if not args.skip_mmlu and "mmlu" not in report:
         print("\n=== 5. MMLU Full Test Split (57 Subjects, Cloze + 5-Shot Letter) ===", flush=True)
         report["mmlu"] = eval_mmlu_full(
             model,

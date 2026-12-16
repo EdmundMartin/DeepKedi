@@ -1,27 +1,33 @@
 # Launch DeepKedi-404M-A149M-MLA-MoE (375.7M total / 149.2M active, first_k_dense=2, 0 dead experts)
-# on 25B tokens (21B Stage 1 + 4B Stage 2) using the cheapest $/token RunPod Secure Cloud GPUs.
+# on 25B tokens (21B Stage 1 + 4B Stage 2) with a strict per-run dollar budget (default: $20.00).
 #
-# Auto-syncs checkpoints every 30 min to edededdy/deepkedi-runs and auto-resumes cleanly across
-# 24h pod chunks (just re-run the exact same command if a pod hits --max-hours).
+# Uses WSD schedule in Stage 1 so you can pause right at $20 (~6.0-6.8B tokens), inspect the
+# validation curve, and EITHER resume seamlessly to 21B OR jump straight into Stage 2 annealing!
 #
-# Check live stock & prices anytime:
-#   .\.venv\Scripts\python.exe cloud.py gpus
+# Live Secure Cloud ranking by tokens per $20:
+#   Ada48    : L40S / RTX 6000 Ada ($1.09/hr, 48GB) -> ~18.0h = ~6.3-6.8B tok for $20  [RECOMMENDED]
+#   PRO4500  : RTX PRO 4500 Blackwell ($0.72/hr, 32GB) -> ~27.3h = ~6.0-6.4B tok for $20
+#   PRO5000  : RTX PRO 5000 Blackwell ($0.96/hr, 48GB) -> ~20.5h = ~7.2-8.0B tok for $20 (if in stock)
+#   A5000    : RTX A5000 ($0.27/hr, 24GB + grad-ckpt) -> ~72.0h = ~5.8B tok for $20
+#   L40      : L40 ($0.82/hr, 48GB) -> ~24.0h = ~5.0-5.5B tok for $20
+#   A40      : A40 ($0.59/hr, 48GB) -> ~33.3h = ~4.5B tok for $20
+#   H100NVL  : H100 NVL ($3.19/hr, 94GB) -> ~6.1h = ~3.6B tok for $20
 #
-# Examples (PowerShell in C:\Users\edmar\Documents\DeepKedi):
-#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_404m.ps1 -Stage stage1 -GpuProfile Cheapest
-#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_404m.ps1 -Stage stage1 -GpuProfile PRO5000
-#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_404m.ps1 -Stage stage2 -GpuProfile Cheapest
+# Usage (PowerShell in C:\Users\edmar\Documents\DeepKedi):
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_404m.ps1 -Stage stage1 -GpuProfile Ada48 -BudgetUsd 20
+#   powershell -ExecutionPolicy Bypass -File .\launch_runpod_404m.ps1 -Stage stage1 -GpuProfile PRO4500 -BudgetUsd 20
 
 param(
     [ValidateSet("stage1", "stage2", "stage3")]
     [string]$Stage = "stage1",
-    [ValidateSet("Cheapest", "PRO5000", "L40S", "PRO4500", "A5000", "A40", "H100")]
-    [string]$GpuProfile = "Cheapest",
+    [ValidateSet("Ada48", "PRO5000", "PRO4500", "L40", "A5000", "A40", "H100NVL", "H100")]
+    [string]$GpuProfile = "Ada48",
     [ValidateSet("SECURE", "COMMUNITY")]
     [string]$Cloud = "SECURE",
     [string]$DataRepo = "edededdy/deepkedi-data-25b",
     [string]$RunsRepo = "edededdy/deepkedi-runs",
-    [double]$MaxHours = 24.0,
+    [double]$BudgetUsd = 20.0,
+    [double]$MaxHours = 0.0,
     [switch]$DryRun
 )
 
@@ -34,43 +40,55 @@ $S2Tokens = "4000000000"
 $ExtraTrainFlags = ""
 
 switch ($GpuProfile) {
-    "Cheapest" {
-        # Ordered strictly by lowest total $/25B tokens on Secure Cloud (32GB-48GB VRAM -> no grad-ckpt!)
-        $Gpus = @(
-            "NVIDIA RTX PRO 5000 Blackwell",
-            "NVIDIA L40S",
-            "NVIDIA RTX PRO 4500 Blackwell",
-            "NVIDIA A40"
-        )
-        $MB = "8"; $GA = "32"
+    "Ada48" {
+        # Both L40S and RTX 6000 Ada are 48GB AD102 (362 TFLOPS BF16) at $1.09/hr Secure
+        $Gpus = @("NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation")
+        $RatePerHr = 1.09
+        $MB = "16"; $GA = "16"
     }
     "PRO5000" {
         $Gpus = @("NVIDIA RTX PRO 5000 Blackwell")
-        $MB = "16"; $GA = "16"
-    }
-    "L40S" {
-        $Gpus = @("NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation")
+        $RatePerHr = 0.96
         $MB = "16"; $GA = "16"
     }
     "PRO4500" {
         $Gpus = @("NVIDIA RTX PRO 4500 Blackwell")
+        $RatePerHr = 0.72
         $MB = "8"; $GA = "32"
     }
+    "L40" {
+        $Gpus = @("NVIDIA L40")
+        $RatePerHr = 0.82
+        $MB = "16"; $GA = "16"
+    }
     "A5000" {
-        # Cheapest $/hr ($0.27/hr Secure, 24GB VRAM -> needs grad-checkpointing)
         $Gpus = @("NVIDIA RTX A5000")
+        $RatePerHr = 0.27
         $MB = "4"; $GA = "64"
         $ExtraTrainFlags = " --grad-checkpointing"
     }
     "A40" {
         $Gpus = @("NVIDIA A40")
+        $RatePerHr = 0.59
         $MB = "16"; $GA = "16"
+    }
+    "H100NVL" {
+        $Gpus = @("NVIDIA H100 NVL")
+        $RatePerHr = 3.19
+        $MB = "32"; $GA = "8"
     }
     "H100" {
         $Gpus = @("NVIDIA H100 80GB HBM3", "NVIDIA H200")
+        $RatePerHr = 4.39
         $MB = "32"; $GA = "8"
     }
 }
+
+# Enforce strict dollar budget (reserve $0.35 for boot + final HF checkpoint sync)
+if ($MaxHours -le 0.0) {
+    $MaxHours = [math]::Max(0.5, [math]::Round(($BudgetUsd - 0.35) / $RatePerHr, 2))
+}
+Write-Host "Profile=$GpuProfile | Rate=`$$RatePerHr/hr ($Cloud) | Cap=${MaxHours}h (~`$$([math]::Round($MaxHours * $RatePerHr, 2)) max)" -ForegroundColor Cyan
 
 if ($Stage -eq "stage1") {
     $ArgsList = @(
@@ -83,7 +101,7 @@ if ($Stage -eq "stage1") {
         "--disk", "120",
         "--sync-minutes", "30",
         "--max-hours", "$MaxHours",
-        "--train-args", "--preset deepkedi-404m-a149m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-3 --schedule cosine --dtype bf16 --compile$ExtraTrainFlags"
+        "--train-args", "--preset deepkedi-404m-a149m-mla-moe --stage pretrain --seq-len 2048 --micro-batch $MB --grad-accum $GA --max-tokens $S1Tokens --optimizer muon_adamw --lr 6e-4 --muon-lr 1.2e-3 --schedule wsd --wsd-decay-frac 0.05 --dtype bf16 --compile$ExtraTrainFlags"
     )
 } elseif ($Stage -eq "stage2") {
     $ArgsList = @(
@@ -108,7 +126,7 @@ if ($Stage -eq "stage1") {
         "--cloud", $Cloud,
         "--disk", "80",
         "--sync-minutes", "15",
-        "--max-hours", "6",
+        "--max-hours", "$MaxHours",
         "--command", $Cmd
     )
 }
