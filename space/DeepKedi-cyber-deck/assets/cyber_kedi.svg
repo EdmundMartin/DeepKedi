@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B132B"/>
+      <stop offset="100%" stop-color="#14213D"/>
+    </linearGradient>
+    <linearGradient id="visor" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <rect x="3" y="3" width="122" height="122" rx="25" fill="none" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Circuit traces -->
+  <path d="M14 96 H28 L34 104 M114 96 H100 L94 104" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <circle cx="14" cy="96" r="2.5" fill="#22D3EE"/>
+  <circle cx="114" cy="96" r="2.5" fill="#A855F7"/>
+  <!-- Cat Ears -->
+  <polygon points="28,58 24,20 52,38" fill="url(#fur)" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="100,58 104,20 76,38" fill="url(#fur)" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="31,49 29,29 45,40" fill="#22D3EE" fill-opacity="0.85"/>
+  <polygon points="97,49 99,29 83,40" fill="#22D3EE" fill-opacity="0.85"/>
+  <!-- Cat Head -->
+  <ellipse cx="64" cy="70" rx="40" ry="34" fill="url(#fur)" stroke="#0F172A" stroke-width="3"/>
+  <!-- White Muzzle -->
+  <ellipse cx="64" cy="83" rx="22" ry="15" fill="#FFF7ED"/>
+  <!-- Tabby Forehead Stripes -->
+  <path d="M56 38 L58 47 M64 36 L64 47 M72 38 L70 47" stroke="#9A3412" stroke-width="3" stroke-linecap="round"/>
+  <!-- Futuristic Cyber Visor -->
+  <rect x="27" y="55" width="74" height="20" rx="9" fill="#090D1F" stroke="#22D3EE" stroke-width="2.2" filter="url(#glow)"/>
+  <rect x="31" y="59" width="66" height="12" rx="6" fill="url(#visor)" fill-opacity="0.28"/>
+  <!-- Glowing Cyber Eyes inside visor -->
+  <ellipse cx="47" cy="65" rx="6" ry="4" fill="#22D3EE" filter="url(#glow)"/>
+  <ellipse cx="81" cy="65" rx="6" ry="4" fill="#22D3EE" filter="url(#glow)"/>
+  <circle cx="49" cy="64" r="1.8" fill="#FFFFFF"/>
+  <circle cx="83" cy="64" r="1.8" fill="#FFFFFF"/>
+  <!-- Nose & Smirk -->
+  <polygon points="60,79 68,79 64,84" fill="#F43F5E"/>
+  <path d="M57 87 Q61 91 64 87 Q67 91 71 87" fill="none" stroke="#0F172A" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Whiskers -->
+  <path d="M18 76 L34 79 M16 84 L33 84 M110 76 L94 79 M112 84 L95 84" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-opacity="0.85"/>
+  <!-- Tech Collar -->
+  <path d="M36 99 Q64 111 92 99" fill="none" stroke="#1E293B" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="64" cy="105" r="4.5" fill="#22D3EE" filter="url(#glow)"/>
+</svg>

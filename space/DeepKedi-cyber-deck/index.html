@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepKedi Cyber Deck // Neural Terminal</title>
+<meta name="description" content="Chat with DeepKedi-216M-A98M-Instruct (from-scratch DeepSeek-style MLA-MoE) directly in your browser with live thinking traces & tool execution.">
+<link rel="icon" href="assets/cyber_kedi.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap">
+<style>
+  :root {
+    --bg: #050814;
+    --bg-elev: rgba(12, 19, 38, 0.86);
+    --bg-deep: #090F22;
+    --border: rgba(34, 211, 238, 0.22);
+    --border-strong: rgba(34, 211, 238, 0.55);
+    --cyan: #22D3EE;
+    --cyan-dim: rgba(34, 211, 238, 0.14);
+    --amber: #FB923C;
+    --amber-dim: rgba(251, 146, 60, 0.15);
+    --violet: #A855F7;
+    --violet-dim: rgba(168, 85, 247, 0.14);
+    --green: #34D399;
+    --green-dim: rgba(52, 211, 153, 0.14);
+    --text: #E2E8F0;
+    --muted: #94A3B8;
+    --bubble-cat: rgba(15, 23, 46, 0.94);
+    --bubble-you: linear-gradient(135deg, rgba(30, 27, 75, 0.92), rgba(14, 58, 84, 0.85));
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+
+  body {
+    font-family: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+    color: var(--text);
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(34, 211, 238, 0.13), transparent 36%),
+      radial-gradient(circle at 88% 12%, rgba(168, 85, 247, 0.13), transparent 38%),
+      radial-gradient(circle at 50% 95%, rgba(251, 146, 60, 0.08), transparent 42%),
+      linear-gradient(rgba(34, 211, 238, 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(34, 211, 238, 0.04) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 38px 38px, 38px 38px;
+  }
+
+  .wrap { max-width: 960px; margin: 0 auto; padding: 18px 16px 26px; }
+
+  /* Header */
+  header {
+    display: flex; align-items: center; gap: 18px;
+    padding: 14px 18px; border-radius: 18px;
+    background: var(--bg-elev); backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    box-shadow: 0 0 32px rgba(34, 211, 238, 0.08);
+  }
+  .avatar-hero {
+    width: 82px; height: 82px; flex: none; border-radius: 20px;
+    box-shadow: 0 0 22px rgba(34, 211, 238, 0.32);
+  }
+  .brand-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  h1 {
+    margin: 0; font-size: clamp(1.45rem, 3.6vw, 2.05rem); font-weight: 700; letter-spacing: -0.02em;
+    background: linear-gradient(90deg, #22D3EE 0%, #E2E8F0 48%, #FB923C 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .badge {
+    font-family: "JetBrains Mono", monospace; font-size: 0.74rem; font-weight: 700;
+    padding: 3px 9px; border-radius: 999px; letter-spacing: 0.05em; text-transform: uppercase;
+    border: 1px solid rgba(34, 211, 238, 0.45); background: var(--cyan-dim); color: var(--cyan);
+  }
+  header p { margin: 5px 0 0; color: var(--muted); font-size: 0.94rem; line-height: 1.45; }
+  header p b { color: var(--text); }
+
+  /* Telemetry Strip */
+  .telemetry {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px;
+  }
+  @media (max-width: 680px) { .telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .stat {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
+    padding: 8px 12px; font-family: "JetBrains Mono", monospace;
+  }
+  .stat .k { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .stat .v { font-size: 0.92rem; font-weight: 700; margin-top: 2px; color: var(--cyan); display: flex; align-items: center; gap: 6px; }
+  .stat .v.amber { color: var(--amber); }
+  .stat .v.green { color: var(--green); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); display: inline-block; }
+  .dot.busy { background: var(--amber); box-shadow: 0 0 8px var(--amber); animation: pulse 1s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* Disclaimer Banner */
+  .notice {
+    margin-top: 12px; padding: 9px 13px; border-radius: 12px;
+    border: 1px solid rgba(251, 146, 60, 0.35); border-left: 4px solid var(--amber);
+    background: rgba(251, 146, 60, 0.08); font-size: 0.88rem; line-height: 1.45; color: #FED7AA;
+  }
+  .notice b { color: #FFF7ED; }
+
+  /* Panels */
+  .panel {
+    background: var(--bg-elev); backdrop-filter: blur(12px);
+    border: 1px solid var(--border); border-radius: 16px;
+    padding: 14px 16px; margin-top: 12px;
+  }
+
+  .picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
+  @media (max-width: 680px) { .picker { grid-template-columns: 1fr; } .avatar-hero { width: 64px; height: 64px; } }
+
+  label.title {
+    display: block; font-family: "JetBrains Mono", monospace; font-size: 0.8rem;
+    font-weight: 700; color: var(--cyan); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px;
+  }
+  select, textarea, button { font: inherit; color: inherit; }
+  select {
+    width: 100%; padding: 9px 11px; border-radius: 10px;
+    border: 1px solid var(--border-strong); background: var(--bg-deep); color: var(--text);
+    outline: none;
+  }
+  select:focus { box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.25); }
+
+  .spec-card {
+    border: 1px dashed rgba(34, 211, 238, 0.4); border-radius: 12px;
+    padding: 10px 13px; font-size: 0.88rem; line-height: 1.5; background: rgba(5, 8, 20, 0.55);
+  }
+  .spec-card b { color: var(--cyan); }
+  .spec-card code { font-family: "JetBrains Mono", monospace; color: var(--amber); font-size: 0.82rem; }
+
+  /* Controls row */
+  .controls-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  details summary {
+    cursor: pointer; font-family: "JetBrains Mono", monospace; font-size: 0.82rem;
+    font-weight: 700; color: var(--cyan); user-select: none;
+  }
+  .sliders { display: grid; gap: 9px; margin-top: 10px; }
+  .sliders label {
+    display: grid; grid-template-columns: 12.5rem 1fr 3.4rem; gap: 10px;
+    align-items: center; font-size: 0.86rem;
+  }
+  @media (max-width: 640px) { .sliders label { grid-template-columns: 1fr 3.4rem; } .sliders label .name { grid-column: 1 / -1; } }
+  .sliders small { color: var(--muted); }
+  .sliders output { font-family: "JetBrains Mono", monospace; text-align: right; color: var(--cyan); }
+  input[type=range] { accent-color: var(--cyan); width: 100%; }
+
+  /* Tool toggle switch */
+  .toggle-pill {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    padding: 6px 12px; border-radius: 999px; font-family: "JetBrains Mono", monospace; font-size: 0.79rem;
+    border: 1px solid rgba(52, 211, 153, 0.45); background: var(--green-dim); color: var(--green);
+    user-select: none; transition: all 0.15s;
+  }
+  .toggle-pill.off {
+    border-color: rgba(148, 163, 184, 0.35); background: rgba(15, 23, 42, 0.6); color: var(--muted);
+  }
+  .toggle-pill input { accent-color: var(--green); cursor: pointer; margin: 0; }
+
+  /* Progress bar */
+  .progress { display: none; margin-top: 10px; }
+  .progress.on { display: block; }
+  .bar { position: relative; height: 10px; background: rgba(148, 163, 184, 0.18); border-radius: 999px; margin: 14px 0 6px; overflow: visible; }
+  .bar .fill {
+    position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 999px;
+    background: linear-gradient(90deg, var(--cyan), var(--violet), var(--amber));
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.65); transition: width 0.2s;
+  }
+  .bar .walker { position: absolute; top: -18px; left: 0; font-size: 1.15rem; transform: translateX(-50%); transition: left 0.2s; }
+  #progressText { font-family: "JetBrains Mono", monospace; font-size: 0.78rem; color: var(--cyan); }
+
+  /* Chat Window */
+  .chat {
+    min-height: 340px; max-height: 58vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 14px; padding: 16px;
+  }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 520px; line-height: 1.55; }
+  .empty b { color: var(--cyan); }
+
+  .msg { display: flex; gap: 11px; align-items: flex-start; max-width: 93%; }
+  .msg img { width: 40px; height: 40px; flex: none; border-radius: 12px; border: 1px solid var(--border); }
+  .msg .bubble {
+    padding: 11px 14px; border-radius: 14px; line-height: 1.55;
+    white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border);
+    font-size: 0.94rem;
+  }
+  .msg.cat .bubble { background: var(--bubble-cat); border-top-left-radius: 4px; }
+  .msg.you { align-self: flex-end; flex-direction: row-reverse; }
+  .msg.you .bubble {
+    background: var(--bubble-you); border-color: rgba(168, 85, 247, 0.4); border-top-right-radius: 4px;
+  }
+  .bubble.thinking { color: var(--cyan); font-family: "JetBrains Mono", monospace; font-size: 0.86rem; }
+
+  /* Structured Thinking & Tool Blocks inside replies */
+  .think-box {
+    margin: 0 0 8px 0; border-radius: 10px; padding: 7px 11px;
+    border: 1px solid rgba(168, 85, 247, 0.4); background: var(--violet-dim);
+    font-family: "JetBrains Mono", monospace; font-size: 0.8rem; color: #E9D5FF;
+  }
+  .think-box summary { color: #C084FC; font-size: 0.78rem; cursor: pointer; }
+  .think-body { margin-top: 6px; white-space: pre-wrap; color: #DDD6FE; opacity: 0.92; }
+
+  .tool-box {
+    margin: 6px 0; border-radius: 10px; padding: 8px 11px;
+    border: 1px solid rgba(52, 211, 153, 0.45); background: var(--green-dim);
+    font-family: "JetBrains Mono", monospace; font-size: 0.8rem; color: #A7F3D0;
+  }
+  .tool-box .tool-hdr { font-weight: 700; color: var(--green); margin-bottom: 4px; }
+  .tool-box .tool-res { color: #ECFDF5; font-weight: 700; margin-top: 5px; }
+
+  /* Code blocks */
+  .code-wrap { position: relative; margin: 8px 0; }
+  .bubble pre {
+    white-space: pre; overflow-x: auto; background: #040711;
+    border: 1px solid rgba(34, 211, 238, 0.28); padding: 11px 12px; border-radius: 10px;
+    margin: 0; font-family: "JetBrains Mono", monospace; font-size: 0.84rem; color: #E2E8F0;
+  }
+  .bubble code {
+    font-family: "JetBrains Mono", monospace; font-size: 0.86em;
+    background: rgba(34, 211, 238, 0.12); color: #67E8F9; padding: 1px 5px; border-radius: 5px;
+  }
+  .bubble pre code { background: none; color: inherit; padding: 0; }
+  .copy-btn {
+    position: absolute; top: 6px; right: 6px; font-family: "JetBrains Mono", monospace; font-size: 0.7rem;
+    padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border-strong);
+    background: rgba(15, 23, 42, 0.9); color: var(--cyan); cursor: pointer;
+  }
+  .copy-btn:hover { background: var(--cyan); color: #050814; }
+
+  /* Example chips */
+  .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip {
+    font-family: "JetBrains Mono", monospace; font-size: 0.78rem;
+    border: 1px solid rgba(34, 211, 238, 0.38); color: var(--cyan);
+    background: rgba(12, 19, 38, 0.75); border-radius: 999px; padding: 5px 12px; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .chip:hover { background: var(--cyan-dim); border-color: var(--cyan); transform: translateY(-1px); }
+  .chip.tool-chip { border-color: rgba(52, 211, 153, 0.45); color: var(--green); }
+  .chip.tool-chip:hover { background: var(--green-dim); border-color: var(--green); }
+
+  /* Composer */
+  .composer { display: flex; gap: 8px; margin-top: 10px; }
+  textarea {
+    flex: 1; min-height: 48px; max-height: 160px; resize: vertical;
+    padding: 11px 14px; border-radius: 12px;
+    border: 1px solid var(--border-strong); background: var(--bg-deep); color: var(--text); outline: none;
+  }
+  textarea:focus { box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.25); }
+  .btn {
+    border: none; border-radius: 12px; padding: 0 18px; font-weight: 700; cursor: pointer;
+    background: linear-gradient(135deg, #06B6D4, #3B82F6); color: #040711;
+    font-family: "JetBrains Mono", monospace; font-size: 0.85rem; letter-spacing: 0.03em;
+    transition: filter 0.15s, transform 0.1s;
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .btn.ghost {
+    background: transparent; color: var(--cyan); border: 1px solid var(--border-strong);
+  }
+  .btn.danger { background: transparent; color: var(--amber); border: 1px solid rgba(251, 146, 60, 0.6); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  footer {
+    text-align: center; color: var(--muted); font-size: 0.82rem; margin: 18px 0 6px;
+    font-family: "JetBrains Mono", monospace; line-height: 1.7;
+  }
+  footer a { color: var(--cyan); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img class="avatar-hero" src="assets/cyber_kedi.svg" alt="DeepKedi Cyber Cat Mascot">
+    <div>
+      <div class="brand-row">
+        <h1>DeepKedi Cyber Deck</h1>
+        <span class="badge">MLA-MoE // WASM</span>
+      </div>
+      <p><b>Neural link online.</b> Chat locally in your browser with <b>DeepKedi-216M-A98M-Instruct</b> — a from-scratch
+        DeepSeek-V3-style MLA + Mixture-of-Experts cyber-cat trained with SFT &amp; verifiable GRPO RL.</p>
+    </div>
+  </header>
+
+  <div class="telemetry">
+    <div class="stat"><div class="k">Core Status</div><div class="v green" id="statStatus"><span class="dot" id="statDot"></span> STANDBY</div></div>
+    <div class="stat"><div class="k">Active / Total</div><div class="v" id="statParams">97.6M / 215.6M</div></div>
+    <div class="stat"><div class="k">Decode Speed</div><div class="v amber" id="statSpeed">-- tok/s</div></div>
+    <div class="stat"><div class="k">Context Window</div><div class="v" id="statCtx">0 / 2048</div></div>
+  </div>
+
+  <div class="notice">
+    ⚡ <b>Compact 97.6M-active research model running 100% inside your browser</b> via WebAssembly (<code>wllama</code>).
+    Strong at short Python algorithms and structured <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> blocks,
+    but like any ~200M scratch model it still hallucinates specific trivia &amp; mental math. Nothing you type leaves your device.
+  </div>
+
+  <div class="panel">
+    <div class="picker">
+      <div>
+        <label class="title" for="modelSel">⚡ Select Neural Core (GGUF Quant)</label>
+        <select id="modelSel"></select>
+        <div class="progress" id="progress">
+          <div class="bar"><div class="fill" id="fill"></div><div class="walker" id="walker">⚡</div></div>
+          <small id="progressText">Initializing WebAssembly core…</small>
+        </div>
+      </div>
+      <div class="spec-card" id="specCard"></div>
+    </div>
+
+    <div class="controls-bar">
+      <details>
+        <summary>⚙️ Hyper-Parameters</summary>
+        <div class="sliders">
+          <label><span class="name">Temperature <small>(creativity)</small></span>
+            <input type="range" id="temp" min="0.05" max="1.3" step="0.05" value="0.55"><output id="tempOut">0.55</output></label>
+          <label><span class="name">Max Reply Tokens</span>
+            <input type="range" id="maxTok" min="64" max="512" step="16" value="256"><output id="maxTokOut">256</output></label>
+          <label><span class="name">Top-P <small>(nucleus)</small></span>
+            <input type="range" id="topP" min="0.3" max="1.0" step="0.05" value="0.90"><output id="topPOut">0.90</output></label>
+          <label><span class="name">Repetition Penalty</span>
+            <input type="range" id="repPen" min="1.0" max="1.4" step="0.02" value="1.12"><output id="repPenOut">1.12</output></label>
+        </div>
+      </details>
+
+      <label class="toggle-pill" id="toolToggleLabel" title="Inject DeepKedi's calculator, unit_convert, and string_stats tool schemas and execute emitted tool calls live in your browser!">
+        <input type="checkbox" id="toolMode" checked>
+        <span id="toolModeText">🛠 Tool Sandbox: ON</span>
+      </label>
+    </div>
+  </div>
+
+  <div class="panel chat" id="chat" aria-live="polite">
+    <div class="empty" id="empty">
+      <b>// DEEPKEDI CYBER DECK READY</b><br>
+      Pick a prompt below or transmit a message. On first run, your chosen GGUF downloads once from Hugging Face and caches locally in your browser.<br>
+      <small>Tip: Try <code>Compute 24 * 37 exactly.</code> with Tool Sandbox ON to watch live <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> execution!</small>
+    </div>
+  </div>
+
+  <div class="examples" id="examples"></div>
+
+  <div class="composer">
+    <textarea id="input" placeholder="Transmit prompt to DeepKedi… (Enter to send, Shift+Enter for newline)" rows="1"></textarea>
+    <button class="btn" id="send">SEND</button>
+    <button class="btn danger" id="stop" style="display:none">ABORT</button>
+    <button class="btn ghost" id="clear" title="Clear conversation memory">RESET</button>
+  </div>
+
+  <footer>
+    From-scratch MLA-MoE · runs locally on <a href="https://github.com/ngxson/wllama" target="_blank" rel="noopener">wllama</a> (llama.cpp WASM) ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-216M-A98M-Instruct" target="_blank" rel="noopener">Instruct Weights &amp; GGUFs</a> ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-216M-A98M-base" target="_blank" rel="noopener">Base Model</a> ·
+    <a href="https://github.com/EdmundMartin/DeepKedi" target="_blank" rel="noopener">GitHub Source</a> ⚡
+  </footer>
+</div>
+
+<script type="module">
+import { Wllama } from "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/index.js";
+const WASM = { default: "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/wasm/wllama.wasm" };
+
+const MODELS = [
+  {
+    id: "216m-q8_0",
+    name: "⚡ DeepKedi-216M-A98M · Q8_0 (220 MB, Recommended)",
+    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
+    file: "DeepKedi-216M-A98M-Instruct-Q8_0.gguf",
+    mb: 220, ctx: 2048, active: "97.6M / 215.6M",
+    card: "<b>Recommended near-lossless 8-bit core.</b> 16-layer MLA + DeepSeekMoE (8 routed top-2 + 1 shared, <code>0/128</code> dead experts). Pretrained on <code>7.3B</code> tokens + 20K SFT + verifiable GRPO RL. <code>100%</code> tool-call &amp; thinking format · <code>SciQ 57.6%</code> · <code>ARC-Easy 40.7%</code>."
+  },
+  {
+    id: "216m-q5_0",
+    name: "🔋 DeepKedi-216M-A98M · Q5_0 (143 MB, Balanced)",
+    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
+    file: "DeepKedi-216M-A98M-Instruct-Q5_0.gguf",
+    mb: 143, ctx: 2048, active: "97.6M / 215.6M",
+    card: "<b>Balanced 5-bit core.</b> ~35% smaller download than Q8_0 while preserving strong Python generation and GRPO <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> behavior."
+  },
+  {
+    id: "216m-q4_0",
+    name: "🚀 DeepKedi-216M-A98M · Q4_0 (117 MB, Fast Load)",
+    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
+    file: "DeepKedi-216M-A98M-Instruct-Q4_0.gguf",
+    mb: 117, ctx: 2048, active: "97.6M / 215.6M",
+    card: "<b>Ultra-light 4-bit core.</b> Fastest initial browser download (~117 MB) for quick mobile/laptop testing. Slightly noisier than Q8_0 on delicate syntax."
+  },
+  {
+    id: "216m-f16",
+    name: "💎 DeepKedi-216M-A98M · F16 (413 MB, Full Half-Precision)",
+    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
+    file: "DeepKedi-216M-A98M-Instruct-F16.gguf",
+    mb: 413, ctx: 2048, active: "97.6M / 215.6M",
+    card: "<b>Unquantized F16 reference core.</b> Exact half-precision weights exported straight from the final GRPO checkpoint."
+  }
+];
+
+const TOOL_SCHEMA_JSON = JSON.stringify([
+  { name: "calculator", description: "Eval arithmetic expr", parameters: { expr: "str" } },
+  { name: "unit_convert", description: "Convert km_to_mi|c_to_f|kg_to_lb|hr_to_sec", parameters: { value: "num", kind: "str" } },
+  { name: "string_stats", description: "Count chars and words", parameters: { text: "str" } }
+]);
+
+const EXAMPLES = [
+  { text: "Compute 24 * 37 exactly.", tool: true },
+  { text: "Convert 100 km to miles.", tool: true },
+  { text: "Write me a fibonacci function in python", tool: false },
+  { text: "Write a Python function for binary_search(arr, target)", tool: false },
+  { text: "Write a Python function is_prime(n)", tool: false },
+  { text: "Explain photosynthesis in two sentences.", tool: false }
+];
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  modelSel: $("modelSel"), specCard: $("specCard"), chat: $("chat"), empty: $("empty"),
+  input: $("input"), send: $("send"), stop: $("stop"), clear: $("clear"),
+  progress: $("progress"), fill: $("fill"), walker: $("walker"), progressText: $("progressText"),
+  examples: $("examples"), toolMode: $("toolMode"), toolToggleLabel: $("toolToggleLabel"),
+  toolModeText: $("toolModeText"), statStatus: $("statStatus"), statDot: $("statDot"),
+  statParams: $("statParams"), statSpeed: $("statSpeed"), statCtx: $("statCtx")
+};
+
+let wllama = null, loadedId = null, loading = null, busy = false, abort = null;
+let history = []; // [{role, content}]
+
+for (const [i, m] of MODELS.entries()) els.modelSel.add(new Option(m.name, String(i)));
+const showCard = () => {
+  const m = MODELS[+els.modelSel.value];
+  els.specCard.innerHTML = m.card;
+  els.statParams.textContent = m.active;
+};
+showCard();
+
+for (const ex of EXAMPLES) {
+  const b = document.createElement("button");
+  b.className = "chip" + (ex.tool ? " tool-chip" : "");
+  b.textContent = (ex.tool ? "🛠 " : "› ") + ex.text;
+  b.onclick = () => {
+    if (ex.tool && !els.toolMode.checked) {
+      els.toolMode.checked = true;
+      syncToolPill();
+    }
+    els.input.value = ex.text;
+    send();
+  };
+  els.examples.append(b);
+}
+
+for (const [id, fmt] of [
+  ["temp", (v) => (+v).toFixed(2)],
+  ["maxTok", (v) => v],
+  ["topP", (v) => (+v).toFixed(2)],
+  ["repPen", (v) => (+v).toFixed(2)]
+]) {
+  const r = $(id), o = $(id + "Out");
+  r.oninput = () => { o.textContent = fmt(r.value); };
+}
+
+function syncToolPill() {
+  const on = els.toolMode.checked;
+  els.toolToggleLabel.classList.toggle("off", !on);
+  els.toolModeText.textContent = on ? "🛠 Tool Sandbox: ON" : "🛠 Tool Sandbox: OFF";
+}
+els.toolMode.onchange = syncToolPill;
+syncToolPill();
+
+function setStatus(label, isBusy = false) {
+  els.statStatus.innerHTML = `<span class="dot${isBusy ? " busy" : ""}"></span> ${label}`;
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Safe deterministic in-browser sandbox matching DeepKedi's GRPO tools
+function executeToolSafe(name, args) {
+  try {
+    if (name === "calculator") {
+      const expr = String(args?.expr ?? "").trim();
+      if (!/^[0-9+\-*/().%\s]+$/.test(expr) || !expr) return "Error: unsafe or empty expression";
+      const val = Function(`"use strict"; return (${expr});`)();
+      if (typeof val !== "number" || !Number.isFinite(val)) return "Error: non-finite result";
+      return Number.isInteger(val) ? String(val) : String(Number(val.toFixed(6)));
+    }
+    if (name === "unit_convert") {
+      const v = Number(args?.value);
+      const kind = String(args?.kind ?? "");
+      if (!Number.isFinite(v)) return "Error: invalid numeric value";
+      if (kind === "km_to_mi") return (v * 0.621371).toFixed(2);
+      if (kind === "c_to_f") return (v * 9 / 5 + 32).toFixed(1);
+      if (kind === "kg_to_lb") return (v * 2.20462).toFixed(2);
+      if (kind === "hr_to_sec") return String(Math.round(v * 3600));
+      return `Error: unknown unit_convert kind '${kind}'`;
+    }
+    if (name === "string_stats") {
+      const t = String(args?.text ?? "");
+      const words = t.trim() ? t.trim().split(/\s+/).length : 0;
+      return JSON.stringify({ chars: t.length, words });
+    }
+    return `Error: unknown tool '${name}'`;
+  } catch (err) {
+    return `Error: ${err.message || err}`;
+  }
+}
+
+function renderMarkdown(text) {
+  // Replace fenced code blocks with copyable cyber code containers
+  const parts = [];
+  const codeRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)(```|$)/g;
+  let last = 0, match;
+  while ((match = codeRe.exec(text)) !== null) {
+    if (match.index > last) {
+      parts.push(formatInline(text.slice(last, match.index)));
+    }
+    const codeRaw = match[2];
+    parts.push(
+      `<div class="code-wrap"><button class="copy-btn" data-copy="${encodeURIComponent(codeRaw)}">COPY</button><pre><code>${escapeHtml(codeRaw)}</code></pre></div>`
+    );
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(formatInline(text.slice(last)));
+  return parts.join("");
+}
+
+function formatInline(raw) {
+  return escapeHtml(raw)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+}
+
+function renderReply(rawText, executedTools = []) {
+  let clean = rawText.replace(/<\|im_end\|>/g, "").replace(/<\|eos\|>/g, "");
+  let html = "";
+
+  // Extract <|think|>...</|think|> (supports streaming incomplete tags too)
+  const thinkFull = clean.match(/<\|think\|>([\s\S]*?)<\|\/think\|>/);
+  const thinkOpen = !thinkFull ? clean.match(/<\|think\|>([\s\S]*)$/) : null;
+  if (thinkFull) {
+    html += `<details class="think-box" open><summary>🧠 Neural Trace (&lt;|think|&gt;)</summary><div class="think-body">${escapeHtml(thinkFull[1].trim())}</div></details>`;
+    clean = clean.replace(thinkFull[0], "");
+  } else if (thinkOpen) {
+    html += `<details class="think-box" open><summary>🧠 Neural Trace (streaming…)</summary><div class="think-body">${escapeHtml(thinkOpen[1].trim())}</div></details>`;
+    clean = clean.replace(thinkOpen[0], "");
+  }
+
+  // Extract <|tool_call|>...</|tool_call|>
+  const tcRe = /<\|tool_call\|>([\s\S]*?)<\|\/tool_call\|>/g;
+  let tcIdx = 0;
+  clean = clean.replace(tcRe, (_, body) => {
+    const resObj = executedTools[tcIdx++];
+    const trimmed = body.trim();
+    const resHtml = resObj
+      ? `<div class="tool-res">↳ Sandbox Result: ${escapeHtml(String(resObj.output))}</div>`
+      : "";
+    html += `<div class="tool-box"><div class="tool-hdr">⚡ Tool Call Invoked</div><div>${escapeHtml(trimmed)}</div>${resHtml}</div>`;
+    return "";
+  });
+
+  const rest = clean.trim();
+  if (rest) html += renderMarkdown(rest);
+  return html || `<span style="color:var(--muted)"><i>(listening…)</i></span>`;
+}
+
+// Delegated copy button handler
+els.chat.addEventListener("click", (e) => {
+  const btn = e.target.closest(".copy-btn");
+  if (!btn) return;
+  navigator.clipboard?.writeText(decodeURIComponent(btn.dataset.copy || ""));
+  btn.textContent = "COPIED";
+  setTimeout(() => { btn.textContent = "COPY"; }, 1200);
+});
+
+function addMessage(role, htmlOrText, isRawHtml = false) {
+  els.empty.style.display = "none";
+  const row = document.createElement("div");
+  row.className = `msg ${role === "user" ? "you" : "cat"}`;
+  const img = document.createElement("img");
+  img.src = role === "user" ? "assets/cyber_user.svg" : "assets/cyber_kedi.svg";
+  img.alt = role === "user" ? "Operator" : "DeepKedi";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.innerHTML = isRawHtml ? htmlOrText : renderMarkdown(htmlOrText);
+  row.append(img, bubble);
+  els.chat.append(row);
+  els.chat.scrollTop = els.chat.scrollHeight;
+  return bubble;
+}
+
+function setProgress(fraction, text) {
+  const pct = Math.max(0, Math.min(100, Math.round(fraction * 100)));
+  els.fill.style.width = pct + "%";
+  els.walker.style.left = pct + "%";
+  els.progressText.textContent = text ?? `Downloading neural weights… ${pct}%`;
+}
+
+async function ensureModel() {
+  const m = MODELS[+els.modelSel.value];
+  if (loadedId === m.id) return;
+  if (loading) await loading.catch(() => {});
+  if (loadedId === m.id) return;
+  loading = (async () => {
+    setStatus("LOADING", true);
+    els.progress.classList.add("on");
+    setProgress(0, `Fetching ${m.file} (~${m.mb} MB first time; cached thereafter)…`);
+    if (wllama) { await wllama.exit(); wllama = null; loadedId = null; }
+    const w = new Wllama(WASM);
+    await w.loadModelFromHF(
+      { repo: m.repo, file: m.file },
+      {
+        n_ctx: m.ctx,
+        n_gpu_layers: 0,
+        progressCallback: ({ loaded, total }) => setProgress(total ? loaded / total : 0)
+      }
+    );
+    wllama = w;
+    loadedId = m.id;
+    setProgress(1, "Neural core online ⚡");
+    setStatus("ONLINE", false);
+    setTimeout(() => els.progress.classList.remove("on"), 900);
+  })();
+  try { await loading; } finally { loading = null; }
+}
+
+function buildMessages(maxTokens) {
+  const m = MODELS[+els.modelSel.value];
+  const sysContent = els.toolMode.checked
+    ? `You are DeepKedi. Think step by step and use tools when helpful.\n<|tools|>\n${TOOL_SCHEMA_JSON}\n<|/tools|>`
+    : "You are DeepKedi, a concise and helpful coding and science assistant.";
+
+  const budgetChars = (m.ctx - maxTokens - 64) * 3.6;
+  let msgs = history.slice();
+  const charLen = (arr) => arr.reduce((n, x) => n + x.content.length + 24, sysContent.length);
+  while (msgs.length > 1 && charLen(msgs) > budgetChars) {
+    msgs = msgs.slice(msgs.length > 2 ? 2 : 1);
+  }
+  const approxTok = Math.min(m.ctx, Math.round(charLen(msgs) / 3.8));
+  els.statCtx.textContent = `${approxTok} / ${m.ctx}`;
+  return [{ role: "system", content: sysContent }, ...msgs];
+}
+
+function setBusy(on) {
+  busy = on;
+  els.send.disabled = on;
+  els.modelSel.disabled = on;
+  els.stop.style.display = on ? "" : "none";
+}
+
+async function send() {
+  const text = els.input.value.trim();
+  if (!text || busy) return;
+  els.input.value = "";
+  history.push({ role: "user", content: text });
+  addMessage("user", text);
+  setBusy(true);
+  const bubble = addMessage("assistant", "⚡ Booting neural pathways…", true);
+  bubble.classList.add("thinking");
+
+  let reply = "";
+  let chunks = 0;
+  let tStart = 0;
+  try {
+    await ensureModel();
+    setStatus("GENERATING", true);
+    abort = new AbortController();
+    const maxTokens = +$("maxTok").value;
+    const msgs = buildMessages(maxTokens);
+    tStart = performance.now();
+
+    await wllama.createChatCompletion({
+      messages: msgs,
+      stream: true,
+      max_tokens: maxTokens,
+      abortSignal: abort.signal,
+      temp: +$("temp").value,
+      top_p: +$("topP").value,
+      penalty_repeat: +$("repPen").value,
+      onData: (chunk) => {
+        const piece = chunk.choices?.[0]?.delta?.content;
+        if (!piece) return;
+        if (!reply) bubble.classList.remove("thinking");
+        reply += piece;
+        chunks += 1;
+        const dt = (performance.now() - tStart) / 1000;
+        if (dt > 0.15) els.statSpeed.textContent = `${(chunks / dt).toFixed(1)} tok/s`;
+        bubble.innerHTML = renderReply(reply);
+        els.chat.scrollTop = els.chat.scrollHeight;
+      }
+    });
+
+    // Live execute any emitted <|tool_call|> blocks safely in the browser!
+    const executedTools = [];
+    if (els.toolMode.checked) {
+      const tcRe = /<\|tool_call\|>([\s\S]*?)<\|\/tool_call\|>/g;
+      let m;
+      while ((m = tcRe.exec(reply)) !== null) {
+        try {
+          const obj = JSON.parse(m[1].trim());
+          if (obj && typeof obj.name === "string") {
+            const out = executeToolSafe(obj.name, obj.arguments || {});
+            executedTools.push({ name: obj.name, output: out });
+          }
+        } catch {
+          executedTools.push({ name: "parse_error", output: "Invalid JSON tool arguments" });
+        }
+      }
+      if (executedTools.length > 0) {
+        bubble.innerHTML = renderReply(reply, executedTools);
+        els.chat.scrollTop = els.chat.scrollHeight;
+      }
+    }
+  } catch (e) {
+    if (e?.name !== "AbortError" && !abort?.signal.aborted) {
+      console.error(e);
+      if (!reply) bubble.innerHTML = `<span style="color:var(--amber)">⚠ Core fault: ${escapeHtml(e?.message || String(e))}</span>`;
+    }
+  } finally {
+    abort = null;
+    bubble.classList.remove("thinking");
+    if (!reply.trim()) {
+      if (bubble.textContent.includes("Booting neural")) {
+        bubble.innerHTML = `<i style="color:var(--muted)">(DeepKedi blinks behind its cyan visor and returns silence.)</i>`;
+      }
+    } else {
+      history.push({ role: "assistant", content: reply });
+      const m = MODELS[+els.modelSel.value];
+      const approxTok = Math.min(m.ctx, Math.round(history.reduce((n, x) => n + x.content.length, 0) / 3.8));
+      els.statCtx.textContent = `${approxTok} / ${m.ctx}`;
+    }
+    setStatus(loadedId ? "ONLINE" : "STANDBY", false);
+    setBusy(false);
+    els.input.focus();
+  }
+}
+
+els.send.onclick = send;
+els.stop.onclick = () => abort?.abort();
+els.clear.onclick = () => {
+  if (busy) return;
+  history = [];
+  els.chat.querySelectorAll(".msg").forEach((m) => m.remove());
+  els.empty.style.display = "";
+  const m = MODELS[+els.modelSel.value];
+  els.statCtx.textContent = `0 / ${m.ctx}`;
+};
+els.input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+els.modelSel.onchange = () => {
+  showCard();
+  if (!busy) ensureModel().catch((e) => console.error(e));
+};
+</script>
+</body>
+</html>

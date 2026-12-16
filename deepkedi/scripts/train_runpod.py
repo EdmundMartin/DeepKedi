@@ -283,10 +283,11 @@ def main() -> None:
     )
 
     val_loaders: dict[str, tuple[DataLoader, float]] = {}
+    val_bsz = min(args.micro_batch, 8)
     if is_master:
         for dom, info in meta.get("val_domains", {}).items():
             vds = MemmapLMDataset(data_dir / info["path"], seq_len=args.seq_len, dtype=meta["dtype"])
-            vloader = DataLoader(vds, batch_size=args.micro_batch, shuffle=False, drop_last=True)
+            vloader = DataLoader(vds, batch_size=val_bsz, shuffle=False, drop_last=True)
             val_loaders[dom] = (vloader, float(info["bytes_per_token"]))
 
     # Optional compile & DDP wrap

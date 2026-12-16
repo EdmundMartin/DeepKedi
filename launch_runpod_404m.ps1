@@ -42,14 +42,15 @@ $ExtraTrainFlags = ""
 switch ($GpuProfile) {
     "Ada48" {
         # Both L40S and RTX 6000 Ada are 48GB AD102 (362 TFLOPS BF16) at $1.09/hr Secure
+        # MB=8 GA=32 keeps peak VRAM ~23 GiB (44.4 GiB usable -> zero eval OOM, no grad-ckpt!)
         $Gpus = @("NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation")
         $RatePerHr = 1.09
-        $MB = "16"; $GA = "16"
+        $MB = "8"; $GA = "32"
     }
     "PRO5000" {
         $Gpus = @("NVIDIA RTX PRO 5000 Blackwell")
         $RatePerHr = 0.96
-        $MB = "16"; $GA = "16"
+        $MB = "8"; $GA = "32"
     }
     "PRO4500" {
         $Gpus = @("NVIDIA RTX PRO 4500 Blackwell")
@@ -59,7 +60,7 @@ switch ($GpuProfile) {
     "L40" {
         $Gpus = @("NVIDIA L40")
         $RatePerHr = 0.82
-        $MB = "16"; $GA = "16"
+        $MB = "8"; $GA = "32"
     }
     "A5000" {
         $Gpus = @("NVIDIA RTX A5000")
@@ -70,7 +71,7 @@ switch ($GpuProfile) {
     "A40" {
         $Gpus = @("NVIDIA A40")
         $RatePerHr = 0.59
-        $MB = "16"; $GA = "16"
+        $MB = "8"; $GA = "32"
     }
     "H100NVL" {
         $Gpus = @("NVIDIA H100 NVL")

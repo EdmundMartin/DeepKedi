@@ -49,6 +49,7 @@ command -v git >/dev/null && command -v curl >/dev/null || { apt-get update -qq 
 cd DeepKedi && git fetch -q origin && git checkout -q "$DK_REF" || { log "cannot check out $DK_REF"; terminate; exit 1; }
 
 export HF_HUB_ENABLE_HF_TRANSFER=1
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 pip install -q --root-user-action=ignore -e . hf_transfer || { log "pip install failed"; terminate; exit 1; }
 nvidia-smi || log "nvidia-smi failed"
 python3 -c "import torch; print('torch', torch.__version__, '| gpu', torch.cuda.get_device_name(0))" || { log "CUDA check failed"; terminate; exit 1; }
