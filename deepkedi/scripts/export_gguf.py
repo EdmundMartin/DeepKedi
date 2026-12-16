@@ -150,7 +150,8 @@ def export_to_gguf(
     writer.add_block_count(cfg.n_layers)
     writer.add_feed_forward_length(cfg.intermediate_size)
     writer.add_head_count(cfg.attention.n_heads)
-    writer.add_head_count_kv(cfg.attention.n_heads if is_mla_moe else cfg.attention.n_kv_heads)
+    # In llama.cpp deepseek2, MLA converts into MQA (head_count_kv = 1) with key_length = kv_lora_rank + rope_dim
+    writer.add_head_count_kv(1 if is_mla_moe else cfg.attention.n_kv_heads)
     writer.add_layer_norm_rms_eps(cfg.rms_norm_eps)
     writer.add_rope_freq_base(cfg.attention.rope_theta)
     if cfg.attention.rope_scaling_type != "none" and cfg.attention.rope_scaling_factor > 1.0:
@@ -172,8 +173,8 @@ def export_to_gguf(
 
     if is_mla_moe:
         nope_dim = max(cfg.attention.head_dim - cfg.attention.rope_head_dim, 16)
-        writer.add_key_length(nope_dim + cfg.attention.rope_head_dim)
-        writer.add_value_length(cfg.attention.v_head_dim)
+        writer.add_key_length(cfg.attention.kv_lora_rank + cfg.attention.rope_head_dim)
+        writer.add_value_length(cfg.attention.kv_lora_rank)
         writer.add_key_length_mla(nope_dim + cfg.attention.rope_head_dim)
         writer.add_value_length_mla(cfg.attention.v_head_dim)
         writer.add_q_lora_rank(cfg.attention.q_lora_rank)

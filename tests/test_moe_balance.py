@@ -95,6 +95,11 @@ def test_first_k_dense_replace_gguf_export(tmp_path: Path) -> None:
     reader = gguf.GGUFReader(str(gguf_path))
     assert int(reader.fields["deepseek2.leading_dense_block_count"].parts[-1][0]) == 2
     assert int(reader.fields["deepseek2.attention.q_lora_rank"].parts[-1][0]) == 0
+    assert int(reader.fields["deepseek2.attention.head_count_kv"].parts[-1][0]) == 1
+    assert int(reader.fields["deepseek2.attention.key_length"].parts[-1][0]) == (
+        cfg.attention.kv_lora_rank + cfg.attention.rope_head_dim
+    )
+    assert int(reader.fields["deepseek2.attention.value_length"].parts[-1][0]) == cfg.attention.kv_lora_rank
     tensor_names = {t.name for t in reader.tensors}
     # Layers 0 & 1 are dense FFN tensors; layers 2 & 3 are MoE tensors
     assert "blk.0.ffn_gate.weight" in tensor_names
