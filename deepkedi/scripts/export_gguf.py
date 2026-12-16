@@ -176,6 +176,7 @@ def export_to_gguf(
         writer.add_value_length(cfg.attention.v_head_dim)
         writer.add_key_length_mla(nope_dim + cfg.attention.rope_head_dim)
         writer.add_value_length_mla(cfg.attention.v_head_dim)
+        writer.add_q_lora_rank(cfg.attention.q_lora_rank)
         writer.add_kv_lora_rank(cfg.attention.kv_lora_rank)
         writer.add_rope_dimension_count(cfg.attention.rope_head_dim)
         writer.add_leading_dense_block_count(cfg.moe.first_k_dense_replace)
