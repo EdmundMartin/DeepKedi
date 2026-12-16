@@ -2,11 +2,11 @@
 title: DeepKedi Cyber Deck
 emoji: ⚡
 colorFrom: indigo
-colorTo: cyan
+colorTo: blue
 sdk: static
 pinned: false
 license: apache-2.0
-short_description: In-browser Cyber Cat terminal for DeepKedi MLA-MoE with live thinking & tools
+short_description: Cyber Cat browser terminal for DeepKedi MLA-MoE
 models:
   - edededdy/DeepKedi-216M-A98M-Instruct
 ---
