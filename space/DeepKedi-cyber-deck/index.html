@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeepKedi Cyber Deck // Neural Terminal</title>
-<meta name="description" content="Chat with DeepKedi-216M-A98M-Instruct (from-scratch DeepSeek-style MLA-MoE) directly in your browser with live thinking traces & tool execution.">
+<meta name="description" content="Chat with DeepKedi-216M-A98M-Instruct (from-scratch DeepSeek-style MLA-MoE) directly in your browser with live thinking traces & 2-turn tool execution.">
 <link rel="icon" href="assets/cyber_kedi.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap">
@@ -175,7 +175,7 @@
     min-height: 340px; max-height: 58vh; overflow-y: auto;
     display: flex; flex-direction: column; gap: 14px; padding: 16px;
   }
-  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 520px; line-height: 1.55; }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 560px; line-height: 1.55; }
   .empty b { color: var(--cyan); }
 
   .msg { display: flex; gap: 11px; align-items: flex-start; max-width: 93%; }
@@ -202,7 +202,7 @@
   .think-body { margin-top: 6px; white-space: pre-wrap; color: #DDD6FE; opacity: 0.92; }
 
   .tool-box {
-    margin: 6px 0; border-radius: 10px; padding: 8px 11px;
+    margin: 6px 0 8px 0; border-radius: 10px; padding: 8px 11px;
     border: 1px solid rgba(52, 211, 153, 0.45); background: var(--green-dim);
     font-family: "JetBrains Mono", monospace; font-size: 0.8rem; color: #A7F3D0;
   }
@@ -292,8 +292,8 @@
 
   <div class="notice">
     ⚡ <b>Compact 97.6M-active research model running 100% inside your browser</b> via WebAssembly (<code>wllama</code>).
-    Strong at short Python algorithms and structured <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> blocks,
-    but like any ~200M scratch model it still hallucinates specific trivia &amp; mental math. Nothing you type leaves your device.
+    Strong at short Python algorithms and verified 2-turn <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> workflows
+    (calculator, unit conversion, string stats), but like any ~200M scratch model it still hallucinates specific trivia &amp; mental math. Nothing you type leaves your device.
   </div>
 
   <div class="panel">
@@ -324,7 +324,7 @@
         </div>
       </details>
 
-      <label class="toggle-pill off" id="toolToggleLabel" title="Optional: inject calculator, unit_convert, and string_stats tool schemas (auto-enabled on green 🛠 tool examples; keep OFF for general chat &amp; coding).">
+      <label class="toggle-pill off" id="toolToggleLabel" title="Optional: enable DeepKedi's 2-turn calculator, unit_convert &amp; string_stats sandbox (auto-enabled on green 🛠 tool chips; keep OFF for general chat &amp; Python coding).">
         <input type="checkbox" id="toolMode">
         <span id="toolModeText">🛠 Tool Sandbox: OFF</span>
       </label>
@@ -335,7 +335,7 @@
     <div class="empty" id="empty">
       <b>// DEEPKEDI CYBER DECK READY</b><br>
       Pick a prompt below or transmit a message. On first run, your chosen GGUF downloads once from Hugging Face and caches locally in your browser.<br>
-      <small>Tip: Tool Sandbox defaults to <b>OFF</b> for clean coding &amp; chat (matching LM Studio). Click any green <code>🛠</code> prompt to test live <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> execution!</small>
+      <small>Tip: <b>Tool Sandbox defaults to OFF</b> for clean coding &amp; chat (matching LM Studio). Click any green <code>🛠</code> chip to watch a live 2-turn <code>&lt;|think|&gt;</code> → <code>&lt;|tool_call|&gt;</code> → <code>&lt;|tool_response|&gt;</code> → final answer loop!</small>
     </div>
   </div>
 
@@ -360,11 +360,15 @@
 import { Wllama } from "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/index.js";
 const WASM = { default: "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/wasm/wllama.wasm" };
 
+// Pin the verified GGUF revision (qwen2 pre-tokenizer + USER_DEFINED think/tool tags)
+// so returning browsers bust any older cached GGUF cleanly while caching this revision thereafter.
+const HF_REV = "490ed1ee45fbee0f729acb9a577dbf308a2579e3";
+const HF_REPO = "edededdy/DeepKedi-216M-A98M-Instruct";
+
 const MODELS = [
   {
     id: "216m-q8_0",
     name: "⚡ DeepKedi-216M-A98M · Q8_0 (220 MB, Recommended)",
-    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
     file: "DeepKedi-216M-A98M-Instruct-Q8_0.gguf",
     mb: 220, ctx: 2048, active: "97.6M / 215.6M",
     card: "<b>Recommended near-lossless 8-bit core.</b> 16-layer MLA + DeepSeekMoE (8 routed top-2 + 1 shared, <code>0/128</code> dead experts). Pretrained on <code>7.3B</code> tokens + 20K SFT + verifiable GRPO RL. <code>100%</code> tool-call &amp; thinking format · <code>SciQ 57.6%</code> · <code>ARC-Easy 40.7%</code>."
@@ -372,15 +376,13 @@ const MODELS = [
   {
     id: "216m-q5_0",
     name: "🔋 DeepKedi-216M-A98M · Q5_0 (143 MB, Balanced)",
-    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
     file: "DeepKedi-216M-A98M-Instruct-Q5_0.gguf",
     mb: 143, ctx: 2048, active: "97.6M / 215.6M",
-    card: "<b>Balanced 5-bit core.</b> ~35% smaller download than Q8_0 while preserving strong Python generation and GRPO <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> behavior."
+    card: "<b>Balanced 5-bit core.</b> ~35% smaller download than Q8_0 while preserving strong Python generation and verified 2-turn <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> execution."
   },
   {
     id: "216m-q4_0",
     name: "🚀 DeepKedi-216M-A98M · Q4_0 (117 MB, Fast Load)",
-    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
     file: "DeepKedi-216M-A98M-Instruct-Q4_0.gguf",
     mb: 117, ctx: 2048, active: "97.6M / 215.6M",
     card: "<b>Ultra-light 4-bit core.</b> Fastest initial browser download (~117 MB) for quick mobile/laptop testing. Slightly noisier than Q8_0 on delicate syntax."
@@ -388,12 +390,16 @@ const MODELS = [
   {
     id: "216m-f16",
     name: "💎 DeepKedi-216M-A98M · F16 (413 MB, Full Half-Precision)",
-    repo: "edededdy/DeepKedi-216M-A98M-Instruct",
     file: "DeepKedi-216M-A98M-Instruct-F16.gguf",
     mb: 413, ctx: 2048, active: "97.6M / 215.6M",
     card: "<b>Unquantized F16 reference core.</b> Exact half-precision weights exported straight from the final GRPO checkpoint."
   }
 ];
+
+// Matches DeepKedi's exact SFT & GRPO system prompt + tool definitions byte-for-byte
+const SYSTEM_PROMPT_TOOLS =
+  "You are DeepKedi, a multipurpose reasoning assistant. " +
+  "Think step-by-step inside <|think|> tags and call tools when exact computation helps.";
 
 const TOOL_SCHEMA_JSON = JSON.stringify([
   { name: "calculator", description: "Eval arithmetic expr", parameters: { expr: "str" } },
@@ -403,10 +409,10 @@ const TOOL_SCHEMA_JSON = JSON.stringify([
 
 const EXAMPLES = [
   { text: "Compute 24 * 37 exactly.", tool: true },
-  { text: "Convert 100 km to miles.", tool: true },
+  { text: "Convert 100 kilometers to miles.", tool: true },
+  { text: "Count the characters and words in: 'aurora matrix kernel signal'", tool: true },
   { text: "Write me a fibonacci function in python", tool: false },
   { text: "Write a Python function for binary_search(arr, target)", tool: false },
-  { text: "Write a Python function is_prime(n)", tool: false },
   { text: "Explain photosynthesis in two sentences.", tool: false }
 ];
 
@@ -431,6 +437,14 @@ const showCard = () => {
 };
 showCard();
 
+function resetChat() {
+  history = [];
+  els.chat.querySelectorAll(".msg").forEach((m) => m.remove());
+  els.empty.style.display = "";
+  const m = MODELS[+els.modelSel.value];
+  els.statCtx.textContent = `0 / ${m.ctx}`;
+}
+
 for (const ex of EXAMPLES) {
   const b = document.createElement("button");
   b.className = "chip" + (ex.tool ? " tool-chip" : "");
@@ -441,12 +455,7 @@ for (const ex of EXAMPLES) {
     if (els.toolMode.checked !== wantTool) {
       els.toolMode.checked = wantTool;
       syncToolPill();
-      // Reset history when flipping between tool-sandbox & clean chat so tool tags don't leak across modes
-      if (history.length > 0) {
-        history = [];
-        els.chat.querySelectorAll(".msg").forEach((m) => m.remove());
-        els.empty.style.display = "";
-      }
+      if (history.length > 0) resetChat();
     }
     els.input.value = ex.text;
     send();
@@ -480,39 +489,38 @@ function escapeHtml(s) {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// Safe deterministic in-browser sandbox matching DeepKedi's GRPO tools
+// Safe deterministic in-browser sandbox matching DeepKedi's SFT/GRPO tools byte-for-byte
 function executeToolSafe(name, args) {
   try {
     if (name === "calculator") {
       const expr = String(args?.expr ?? "").trim();
-      if (!/^[0-9+\-*/().%\s]+$/.test(expr) || !expr) return "Error: unsafe or empty expression";
+      if (!/^[0-9+\-*/().%\s]+$/.test(expr) || !expr) return "error: unsafe or empty expression";
       const val = Function(`"use strict"; return (${expr});`)();
-      if (typeof val !== "number" || !Number.isFinite(val)) return "Error: non-finite result";
+      if (typeof val !== "number" || !Number.isFinite(val)) return "error: non-finite result";
       return Number.isInteger(val) ? String(val) : String(Number(val.toFixed(6)));
     }
     if (name === "unit_convert") {
       const v = Number(args?.value);
       const kind = String(args?.kind ?? "");
-      if (!Number.isFinite(v)) return "Error: invalid numeric value";
+      if (!Number.isFinite(v)) return "error: invalid numeric value";
       if (kind === "km_to_mi") return (v * 0.621371).toFixed(2);
       if (kind === "c_to_f") return (v * 9 / 5 + 32).toFixed(1);
       if (kind === "kg_to_lb") return (v * 2.20462).toFixed(2);
       if (kind === "hr_to_sec") return String(Math.round(v * 3600));
-      return `Error: unknown unit_convert kind '${kind}'`;
+      return `error: unknown conversion ${kind}`;
     }
     if (name === "string_stats") {
       const t = String(args?.text ?? "");
       const words = t.trim() ? t.trim().split(/\s+/).length : 0;
-      return JSON.stringify({ chars: t.length, words });
+      return `chars=${t.length},words=${words}`;
     }
-    return `Error: unknown tool '${name}'`;
+    return `error: unknown tool ${name}`;
   } catch (err) {
-    return `Error: ${err.message || err}`;
+    return `error: ${err.message || err}`;
   }
 }
 
 function renderMarkdown(text) {
-  // Replace fenced code blocks with copyable cyber code containers
   const parts = [];
   const codeRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)(```|$)/g;
   let last = 0, match;
@@ -536,29 +544,27 @@ function formatInline(raw) {
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
 }
 
-function renderReply(rawText, executedTools = []) {
+function renderSegment(rawText, executedTools = [], labelSuffix = "") {
   let clean = rawText.replace(/<\|im_end\|>/g, "").replace(/<\|eos\|>/g, "");
   let html = "";
 
-  // Extract <|think|>...</|think|> (supports streaming incomplete tags too)
   const thinkFull = clean.match(/<\|think\|>([\s\S]*?)<\|\/think\|>/);
   const thinkOpen = !thinkFull ? clean.match(/<\|think\|>([\s\S]*)$/) : null;
   if (thinkFull) {
-    html += `<details class="think-box" open><summary>🧠 Neural Trace (&lt;|think|&gt;)</summary><div class="think-body">${escapeHtml(thinkFull[1].trim())}</div></details>`;
+    html += `<details class="think-box" open><summary>🧠 Neural Trace${labelSuffix}</summary><div class="think-body">${escapeHtml(thinkFull[1].trim())}</div></details>`;
     clean = clean.replace(thinkFull[0], "");
   } else if (thinkOpen) {
-    html += `<details class="think-box" open><summary>🧠 Neural Trace (streaming…)</summary><div class="think-body">${escapeHtml(thinkOpen[1].trim())}</div></details>`;
+    html += `<details class="think-box" open><summary>🧠 Neural Trace${labelSuffix} (streaming…)</summary><div class="think-body">${escapeHtml(thinkOpen[1].trim())}</div></details>`;
     clean = clean.replace(thinkOpen[0], "");
   }
 
-  // Extract <|tool_call|>...</|tool_call|>
   const tcRe = /<\|tool_call\|>([\s\S]*?)<\|\/tool_call\|>/g;
   let tcIdx = 0;
   clean = clean.replace(tcRe, (_, body) => {
     const resObj = executedTools[tcIdx++];
     const trimmed = body.trim();
     const resHtml = resObj
-      ? `<div class="tool-res">↳ Sandbox Result: ${escapeHtml(String(resObj.output))}</div>`
+      ? `<div class="tool-res">↳ Sandbox Result (${escapeHtml(resObj.name)}): ${escapeHtml(String(resObj.output))}</div>`
       : "";
     html += `<div class="tool-box"><div class="tool-hdr">⚡ Tool Call Invoked</div><div>${escapeHtml(trimmed)}</div>${resHtml}</div>`;
     return "";
@@ -566,6 +572,14 @@ function renderReply(rawText, executedTools = []) {
 
   const rest = clean.trim();
   if (rest) html += renderMarkdown(rest);
+  return html;
+}
+
+function renderCombined(turn1, executedTools = [], turn2 = "") {
+  let html = renderSegment(turn1, executedTools, turn2 ? " · Plan" : "");
+  if (turn2) {
+    html += renderSegment(turn2, [], " · Synthesis");
+  }
   return html || `<span style="color:var(--muted)"><i>(listening…)</i></span>`;
 }
 
@@ -612,14 +626,12 @@ async function ensureModel() {
     setProgress(0, `Fetching ${m.file} (~${m.mb} MB first time; cached thereafter)…`);
     if (wllama) { await wllama.exit(); wllama = null; loadedId = null; }
     const w = new Wllama(WASM);
-    await w.loadModelFromHF(
-      { repo: m.repo, file: m.file },
-      {
-        n_ctx: m.ctx,
-        n_gpu_layers: 0,
-        progressCallback: ({ loaded, total }) => setProgress(total ? loaded / total : 0)
-      }
-    );
+    const url = `https://huggingface.co/${HF_REPO}/resolve/${HF_REV}/${m.file}`;
+    await w.loadModelFromUrl(url, {
+      n_ctx: m.ctx,
+      n_gpu_layers: 0,
+      progressCallback: ({ loaded, total }) => setProgress(total ? loaded / total : 0)
+    });
     wllama = w;
     loadedId = m.id;
     setProgress(1, "Neural core online ⚡");
@@ -633,7 +645,7 @@ function buildMessages(maxTokens) {
   const m = MODELS[+els.modelSel.value];
   const useTools = els.toolMode.checked;
   const sysContent = useTools
-    ? `You are DeepKedi. Think step by step and use tools when helpful.\n<|tools|>\n${TOOL_SCHEMA_JSON}\n<|/tools|>`
+    ? `${SYSTEM_PROMPT_TOOLS}\n<|tools|>\n${TOOL_SCHEMA_JSON}\n<|/tools|>`
     : "";
 
   const budgetChars = (m.ctx - maxTokens - 64) * 3.6;
@@ -665,24 +677,35 @@ async function send() {
   bubble.classList.add("thinking");
 
   let reply = "";
+  let finalReply = "";
   let chunks = 0;
   let tStart = 0;
+  const useTools = els.toolMode.checked;
+  const executedTools = [];
+
   try {
     await ensureModel();
     setStatus("GENERATING", true);
     abort = new AbortController();
     const maxTokens = +$("maxTok").value;
     const msgs = buildMessages(maxTokens);
+    const userTemp = +$("temp").value;
+    const userRepPen = +$("repPen").value;
     tStart = performance.now();
 
-    await wllama.createChatCompletion({
-      messages: msgs,
+    const streamOpts = {
       stream: true,
       max_tokens: maxTokens,
       abortSignal: abort.signal,
-      temp: +$("temp").value,
+      temp: useTools ? Math.min(userTemp, 0.10) : userTemp,
       top_p: +$("topP").value,
-      penalty_repeat: +$("repPen").value,
+      penalty_repeat: useTools ? 1.05 : userRepPen
+    };
+
+    // Turn 1: direct answer OR <|think|> + <|tool_call|>
+    await wllama.createChatCompletion({
+      ...streamOpts,
+      messages: msgs,
       onData: (chunk) => {
         const piece = chunk.choices?.[0]?.delta?.content;
         if (!piece) return;
@@ -691,14 +714,13 @@ async function send() {
         chunks += 1;
         const dt = (performance.now() - tStart) / 1000;
         if (dt > 0.15) els.statSpeed.textContent = `${(chunks / dt).toFixed(1)} tok/s`;
-        bubble.innerHTML = renderReply(reply);
+        bubble.innerHTML = renderCombined(reply);
         els.chat.scrollTop = els.chat.scrollHeight;
       }
     });
 
-    // Live execute any emitted <|tool_call|> blocks safely in the browser!
-    const executedTools = [];
-    if (els.toolMode.checked) {
+    // If Tool Sandbox is ON and DeepKedi emitted <|tool_call|>, execute & run Turn 2 synthesis!
+    if (useTools && !abort?.signal.aborted) {
       const tcRe = /<\|tool_call\|>([\s\S]*?)<\|\/tool_call\|>/g;
       let m;
       while ((m = tcRe.exec(reply)) !== null) {
@@ -712,9 +734,34 @@ async function send() {
           executedTools.push({ name: "parse_error", output: "Invalid JSON tool arguments" });
         }
       }
+
       if (executedTools.length > 0) {
-        bubble.innerHTML = renderReply(reply, executedTools);
+        bubble.innerHTML = renderCombined(reply, executedTools);
         els.chat.scrollTop = els.chat.scrollHeight;
+
+        // Feed <|tool_response|> back to DeepKedi for Turn 2 final answer
+        setStatus("SYNTHESIZING", true);
+        history.push({ role: "assistant", content: reply });
+        for (const t of executedTools) {
+          const toolBody = `<|tool_response|>\n${JSON.stringify({ output: t.output, name: t.name })}\n<|/tool_response|>`;
+          history.push({ role: "tool", content: toolBody });
+        }
+        const msgsTurn2 = buildMessages(Math.min(maxTokens, 160));
+        await wllama.createChatCompletion({
+          ...streamOpts,
+          max_tokens: Math.min(maxTokens, 160),
+          messages: msgsTurn2,
+          onData: (chunk) => {
+            const piece = chunk.choices?.[0]?.delta?.content;
+            if (!piece) return;
+            finalReply += piece;
+            chunks += 1;
+            const dt = (performance.now() - tStart) / 1000;
+            if (dt > 0.15) els.statSpeed.textContent = `${(chunks / dt).toFixed(1)} tok/s`;
+            bubble.innerHTML = renderCombined(reply, executedTools, finalReply);
+            els.chat.scrollTop = els.chat.scrollHeight;
+          }
+        });
       }
     }
   } catch (e) {
@@ -730,7 +777,11 @@ async function send() {
         bubble.innerHTML = `<i style="color:var(--muted)">(DeepKedi blinks behind its cyan visor and returns silence.)</i>`;
       }
     } else {
-      history.push({ role: "assistant", content: reply });
+      if (executedTools.length > 0) {
+        if (finalReply.trim()) history.push({ role: "assistant", content: finalReply });
+      } else {
+        history.push({ role: "assistant", content: reply });
+      }
       const m = MODELS[+els.modelSel.value];
       const approxTok = Math.min(m.ctx, Math.round(history.reduce((n, x) => n + x.content.length, 0) / 3.8));
       els.statCtx.textContent = `${approxTok} / ${m.ctx}`;
@@ -743,14 +794,7 @@ async function send() {
 
 els.send.onclick = send;
 els.stop.onclick = () => abort?.abort();
-els.clear.onclick = () => {
-  if (busy) return;
-  history = [];
-  els.chat.querySelectorAll(".msg").forEach((m) => m.remove());
-  els.empty.style.display = "";
-  const m = MODELS[+els.modelSel.value];
-  els.statCtx.textContent = `0 / ${m.ctx}`;
-};
+els.clear.onclick = () => { if (!busy) resetChat(); };
 els.input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });

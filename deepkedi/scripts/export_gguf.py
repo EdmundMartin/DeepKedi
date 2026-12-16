@@ -84,10 +84,18 @@ def _add_tokenizer_metadata(writer: gguf.GGUFWriter, tokenizer_dir: Path, tok: D
         if at.get("special", False):
             special_ids.add(tid)
 
+    # True boundary/control tokens stay CONTROL (hidden on decode); inline semantic
+    # tags (<|think|>, <|tools|>, <|tool_call|>, <|tool_response|>) use USER_DEFINED so
+    # llama.cpp/wllama parse them atomically on input AND keep them visible in output.
+    boundary_tokens = {"<|pad|>", "<|bos|>", "<|eos|>", "<|unk|>", "<|im_start|>", "<|im_end|>"}
     vocab_size = max(id_to_tok.keys()) + 1
     tokens = [id_to_tok.get(i, f"<|unused_{i}|>") for i in range(vocab_size)]
     tok_types = [
-        gguf.TokenType.CONTROL if i in special_ids else gguf.TokenType.NORMAL
+        (
+            gguf.TokenType.CONTROL
+            if tokens[i] in boundary_tokens
+            else (gguf.TokenType.USER_DEFINED if i in special_ids else gguf.TokenType.NORMAL)
+        )
         for i in range(vocab_size)
     ]
 
@@ -97,7 +105,9 @@ def _add_tokenizer_metadata(writer: gguf.GGUFWriter, tokenizer_dir: Path, tok: D
     ]
 
     writer.add_tokenizer_model("gpt2")
-    writer.add_tokenizer_pre("default")
+    # DEEPKEDI_SPLIT_PATTERN matches llama.cpp's LLAMA_VOCAB_PRE_TYPE_QWEN2 byte-for-byte
+    # (including single-digit \p{N} splitting).
+    writer.add_tokenizer_pre("qwen2")
     writer.add_token_list(tokens)
     writer.add_token_types(tok_types)
     if merges:
