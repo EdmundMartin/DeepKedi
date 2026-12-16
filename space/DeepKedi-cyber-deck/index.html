@@ -314,19 +314,19 @@
         <summary>⚙️ Hyper-Parameters</summary>
         <div class="sliders">
           <label><span class="name">Temperature <small>(creativity)</small></span>
-            <input type="range" id="temp" min="0.05" max="1.3" step="0.05" value="0.55"><output id="tempOut">0.55</output></label>
+            <input type="range" id="temp" min="0.05" max="1.3" step="0.05" value="0.35"><output id="tempOut">0.35</output></label>
           <label><span class="name">Max Reply Tokens</span>
             <input type="range" id="maxTok" min="64" max="512" step="16" value="256"><output id="maxTokOut">256</output></label>
           <label><span class="name">Top-P <small>(nucleus)</small></span>
             <input type="range" id="topP" min="0.3" max="1.0" step="0.05" value="0.90"><output id="topPOut">0.90</output></label>
           <label><span class="name">Repetition Penalty</span>
-            <input type="range" id="repPen" min="1.0" max="1.4" step="0.02" value="1.12"><output id="repPenOut">1.12</output></label>
+            <input type="range" id="repPen" min="1.0" max="1.4" step="0.02" value="1.15"><output id="repPenOut">1.15</output></label>
         </div>
       </details>
 
-      <label class="toggle-pill" id="toolToggleLabel" title="Inject DeepKedi's calculator, unit_convert, and string_stats tool schemas and execute emitted tool calls live in your browser!">
-        <input type="checkbox" id="toolMode" checked>
-        <span id="toolModeText">🛠 Tool Sandbox: ON</span>
+      <label class="toggle-pill off" id="toolToggleLabel" title="Optional: inject calculator, unit_convert, and string_stats tool schemas (auto-enabled on green 🛠 tool examples; keep OFF for general chat &amp; coding).">
+        <input type="checkbox" id="toolMode">
+        <span id="toolModeText">🛠 Tool Sandbox: OFF</span>
       </label>
     </div>
   </div>
@@ -335,7 +335,7 @@
     <div class="empty" id="empty">
       <b>// DEEPKEDI CYBER DECK READY</b><br>
       Pick a prompt below or transmit a message. On first run, your chosen GGUF downloads once from Hugging Face and caches locally in your browser.<br>
-      <small>Tip: Try <code>Compute 24 * 37 exactly.</code> with Tool Sandbox ON to watch live <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> execution!</small>
+      <small>Tip: Tool Sandbox defaults to <b>OFF</b> for clean coding &amp; chat (matching LM Studio). Click any green <code>🛠</code> prompt to test live <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> execution!</small>
     </div>
   </div>
 
@@ -436,9 +436,17 @@ for (const ex of EXAMPLES) {
   b.className = "chip" + (ex.tool ? " tool-chip" : "");
   b.textContent = (ex.tool ? "🛠 " : "› ") + ex.text;
   b.onclick = () => {
-    if (ex.tool && !els.toolMode.checked) {
-      els.toolMode.checked = true;
+    if (busy) return;
+    const wantTool = Boolean(ex.tool);
+    if (els.toolMode.checked !== wantTool) {
+      els.toolMode.checked = wantTool;
       syncToolPill();
+      // Reset history when flipping between tool-sandbox & clean chat so tool tags don't leak across modes
+      if (history.length > 0) {
+        history = [];
+        els.chat.querySelectorAll(".msg").forEach((m) => m.remove());
+        els.empty.style.display = "";
+      }
     }
     els.input.value = ex.text;
     send();
@@ -623,9 +631,10 @@ async function ensureModel() {
 
 function buildMessages(maxTokens) {
   const m = MODELS[+els.modelSel.value];
-  const sysContent = els.toolMode.checked
+  const useTools = els.toolMode.checked;
+  const sysContent = useTools
     ? `You are DeepKedi. Think step by step and use tools when helpful.\n<|tools|>\n${TOOL_SCHEMA_JSON}\n<|/tools|>`
-    : "You are DeepKedi, a concise and helpful coding and science assistant.";
+    : "";
 
   const budgetChars = (m.ctx - maxTokens - 64) * 3.6;
   let msgs = history.slice();
@@ -635,7 +644,7 @@ function buildMessages(maxTokens) {
   }
   const approxTok = Math.min(m.ctx, Math.round(charLen(msgs) / 3.8));
   els.statCtx.textContent = `${approxTok} / ${m.ctx}`;
-  return [{ role: "system", content: sysContent }, ...msgs];
+  return useTools ? [{ role: "system", content: sysContent }, ...msgs] : msgs;
 }
 
 function setBusy(on) {
