@@ -371,6 +371,7 @@ def main() -> None:
         optimizer.zero_grad(set_to_none=True)
         step_loss_t = torch.zeros((), device=device, dtype=torch.float32)
 
+        aborted_step = False
         for micro in range(args.grad_accum):
             try:
                 x, y = next(train_iter)
@@ -380,6 +381,11 @@ def main() -> None:
                     sampler.set_epoch(epoch)
                 train_iter = iter(train_loader)
                 x, y = next(train_iter)
+            except RuntimeError as exc:
+                if stop_requested and "DataLoader worker" in str(exc):
+                    aborted_step = True
+                    break
+                raise
 
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
@@ -392,6 +398,15 @@ def main() -> None:
                     loss_scaled = out.loss / args.grad_accum
                 loss_scaled.backward()
             step_loss_t = step_loss_t + out.lm_loss.detach().float()
+
+        if aborted_step:
+            optimizer.zero_grad(set_to_none=True)
+            last_step = step - 1
+            if is_master and last_step > start_step:
+                ckpt = save_checkpoint(raw_model, out_dir / "latest", extra_meta={"step": last_step, "tokens": tokens_seen})
+                torch.save({"step": last_step, "tokens_seen": tokens_seen, "optimizer": optimizer.state_dict()}, ckpt / "trainer_state.pt")
+                print(f"[RunPod] Saved latest checkpoint at step {last_step} ({tokens_seen/1e9:.3f}B tok) after SIGTERM.", flush=True)
+            break
 
         grad_norm = float(torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0).item())
         optimizer.step()
