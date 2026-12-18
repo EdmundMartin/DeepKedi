@@ -165,7 +165,12 @@ def _score_pairs_raw_and_norm(
         cont_len = min(len(cont_ids), len(full) - 1)
         if cont_len <= 0:
             continue
-        denom = len(cont.encode("utf-8")) if norm_mode == "byte" else len(cont)
+        if norm_mode == "byte":
+            denom = len(cont.encode("utf-8"))
+        elif norm_mode == "token":
+            denom = cont_len
+        else:
+            denom = len(cont)
         prepared.append((idx, full, cont_len, max(denom, 1)))
 
     prepared.sort(key=lambda item: len(item[1]))
@@ -224,6 +229,7 @@ def eval_mc_full(
     dtype_name: str,
     name: str,
     batch_size: int = 64,
+    norm_mode: str = "char",
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     flat_pairs: list[tuple[str, str]] = []
@@ -235,7 +241,7 @@ def eval_mc_full(
         offsets.append((s_idx, len(choices), gold))
 
     raw_s, norm_s = _score_pairs_raw_and_norm(
-        model, tok, flat_pairs, device, dtype_name, batch_size=batch_size, norm_mode="char", progress_label=name
+        model, tok, flat_pairs, device, dtype_name, batch_size=batch_size, norm_mode=norm_mode, progress_label=name
     )
 
     c_raw = 0
@@ -584,13 +590,204 @@ CODE_PROBES: list[dict[str, str]] = [
 
 
 def _extract_python_func(prompt: str, completion: str) -> str:
-    lines = completion.splitlines()
+    """Extract the completed function body cleanly, stopping at top-level code or fences."""
+    # Strip markdown fences if the model opens/closes one
+    comp = completion.split("```", 1)[0]
+    lines = comp.splitlines()
     kept: list[str] = []
     for ln in lines:
         if kept and ln and not ln.startswith((" ", "\t")):
             break
         kept.append(ln)
     return prompt + "\n".join(kept) + "\n"
+
+
+def _extract_mbpp_solution(completion: str) -> str:
+    """Extract Python solution from official lm-eval MBPP [BEGIN]...[DONE] completion."""
+    comp = completion
+    if "[DONE]" in comp:
+        comp = comp.split("[DONE]", 1)[0]
+    if "[BEGIN]" in comp:
+        comp = comp.split("[BEGIN]", 1)[1]
+    if "```" in comp:
+        m = re.search(r"```(?:python)?\s*\n([\s\S]*?)(?:```|$)", comp)
+        if m:
+            comp = m.group(1)
+    lines = comp.splitlines()
+    kept: list[str] = []
+    saw_def = False
+    for ln in lines:
+        if saw_def and (
+            ln.startswith("You are an expert")
+            or ln.startswith("assert ")
+            or ln.startswith("if __name__")
+            or ln.startswith("print(")
+        ):
+            break
+        if ln.startswith("def "):
+            saw_def = True
+        kept.append(ln)
+    return "\n".join(kept).strip() + "\n"
+
+
+def _run_python_test(code: str, timeout_s: float = 3.0) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+        if proc.returncode == 0:
+            return True, ""
+        msg = (proc.stderr or proc.stdout).strip().splitlines()
+        return False, (msg[-1] if msg else f"exit={proc.returncode}")[:160]
+    except subprocess.TimeoutExpired:
+        return False, f"timeout>{timeout_s}s"
+    except Exception as exc:
+        return False, str(exc)[:160]
+
+
+@torch.no_grad()
+def eval_humaneval(
+    model: DeepKediForCausalLM,
+    tok: DeepKediTokenizer,
+    device: torch.device,
+    dtype_name: str = "bf16",
+    max_new_tokens: int = 256,
+    max_tasks: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate greedy Pass@1 on OpenAI HumanEval (openai/openai_humaneval, 164 Python tasks)."""
+    ds = load_dataset("openai/openai_humaneval", split="test")
+    rows = list(ds)[:max_tasks] if max_tasks else list(ds)
+    stop_ids = {tok.eos_id, tok.im_end_id}
+    passed = 0
+    details: list[dict[str, Any]] = []
+    t0 = time.perf_counter()
+
+    for idx, row in enumerate(rows):
+        prompt = row["prompt"]
+        p_ids = tok.encode(prompt, add_special_tokens=False)
+        x = torch.tensor([p_ids], dtype=torch.long, device=device)
+        with get_autocast_ctx(dtype_name, device):
+            gen = model.generate(x, max_new_tokens=max_new_tokens, temperature=0.0, stop_token_ids=stop_ids)
+        comp = tok.decode(gen[0, len(p_ids) :].tolist(), skip_special_tokens=True)
+        func_code = _extract_python_func(prompt, comp)
+        full_test = f"{func_code}\n{row['test']}\ncheck({row['entry_point']})\n"
+        ok, err = _run_python_test(full_test, timeout_s=3.0)
+        if ok:
+            passed += 1
+        details.append(
+            {
+                "task_id": row["task_id"],
+                "entry_point": row["entry_point"],
+                "passed": ok,
+                "error": err,
+            }
+        )
+        if (idx + 1) % max(1, len(rows) // 4) == 0 or (idx + 1) == len(rows):
+            print(
+                f"    [HumanEval] {idx + 1:3d}/{len(rows)} | pass@1={passed / (idx + 1):6.2%} ({passed}/{idx + 1}) | {time.perf_counter() - t0:.1f}s",
+                flush=True,
+            )
+
+    n = max(len(rows), 1)
+    p1 = passed / n
+    se = math.sqrt(p1 * (1.0 - p1) / n)
+    elapsed = time.perf_counter() - t0
+    print(
+        f"  [HumanEval     ] pass@1={p1:6.2%} +/- {se:4.2%} ({passed}/{n}) | {elapsed:.1f}s",
+        flush=True,
+    )
+    return {
+        "name": "HumanEval",
+        "passed": passed,
+        "total": len(rows),
+        "pass_at_1": round(p1, 4),
+        "se": round(se, 4),
+        "max_new_tokens": max_new_tokens,
+        "seconds": round(elapsed, 1),
+        "details": details,
+    }
+
+
+@torch.no_grad()
+def eval_mbpp(
+    model: DeepKediForCausalLM,
+    tok: DeepKediTokenizer,
+    device: torch.device,
+    dtype_name: str = "bf16",
+    max_new_tokens: int = 256,
+    n_shots: int = 3,
+    max_tasks: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate 3-shot greedy Pass@1 on MBPP-Sanitized (google-research-datasets/mbpp, 257 test tasks)."""
+    prompt_ds = load_dataset("google-research-datasets/mbpp", "sanitized", split="prompt")
+    test_ds = load_dataset("google-research-datasets/mbpp", "sanitized", split="test")
+    shots = list(prompt_ds)[:n_shots]
+    rows = list(test_ds)[:max_tasks] if max_tasks else list(test_ds)
+
+    # Official lm-evaluation-harness MBPP 3-shot prompt format (Austin et al. 2021)
+    def _fmt_mbpp_task(row: dict[str, Any], include_solution: bool = False) -> str:
+        tests_block = "\n".join(row["test_list"])
+        s = (
+            f"You are an expert Python programmer, and here is your task: {row['prompt'].strip()} "
+            f"Your code should pass these tests:\n\n{tests_block}\n[BEGIN]\n"
+        )
+        if include_solution:
+            s += f"{row['code'].strip()}\n[DONE]\n\n"
+        return s
+
+    few_shot_prefix = "".join(_fmt_mbpp_task(ex, include_solution=True) for ex in shots)
+
+    stop_ids = {tok.eos_id, tok.im_end_id}
+    max_prompt_tok = max(256, model.cfg.max_seq_len - max_new_tokens - 16)
+    passed = 0
+    details: list[dict[str, Any]] = []
+    t0 = time.perf_counter()
+
+    for idx, row in enumerate(rows):
+        full_prompt = few_shot_prefix + _fmt_mbpp_task(row, include_solution=False)
+        p_ids = tok.encode(full_prompt, add_special_tokens=False)
+        if len(p_ids) > max_prompt_tok:
+            p_ids = p_ids[-max_prompt_tok:]
+        x = torch.tensor([p_ids], dtype=torch.long, device=device)
+        with get_autocast_ctx(dtype_name, device):
+            gen = model.generate(x, max_new_tokens=max_new_tokens, temperature=0.0, stop_token_ids=stop_ids)
+        comp = tok.decode(gen[0, len(p_ids) :].tolist(), skip_special_tokens=True)
+        sol_code = _extract_mbpp_solution(comp)
+        imports_str = "\n".join(row.get("test_imports") or [])
+        tests_str = "\n".join(row["test_list"])
+        full_test = f"{imports_str}\n{sol_code}\n{tests_str}\n"
+        ok, err = _run_python_test(full_test, timeout_s=3.0)
+        if ok:
+            passed += 1
+        details.append({"task_id": row["task_id"], "passed": ok, "error": err})
+        if (idx + 1) % max(1, len(rows) // 4) == 0 or (idx + 1) == len(rows):
+            print(
+                f"    [MBPP-3shot] {idx + 1:3d}/{len(rows)} | pass@1={passed / (idx + 1):6.2%} ({passed}/{idx + 1}) | {time.perf_counter() - t0:.1f}s",
+                flush=True,
+            )
+
+    n = max(len(rows), 1)
+    p1 = passed / n
+    se = math.sqrt(p1 * (1.0 - p1) / n)
+    elapsed = time.perf_counter() - t0
+    print(
+        f"  [MBPP-Sanitized] pass@1={p1:6.2%} +/- {se:4.2%} ({passed}/{n}, {n_shots}-shot) | {elapsed:.1f}s",
+        flush=True,
+    )
+    return {
+        "name": "MBPP-Sanitized",
+        "passed": passed,
+        "total": len(rows),
+        "pass_at_1": round(p1, 4),
+        "se": round(se, 4),
+        "n_shots": n_shots,
+        "max_new_tokens": max_new_tokens,
+        "seconds": round(elapsed, 1),
+        "details": details,
+    }
 
 
 def eval_code_probes(model: DeepKediForCausalLM, tok: DeepKediTokenizer, device: torch.device) -> dict[str, Any]:
@@ -704,6 +901,10 @@ def main() -> None:
     parser.add_argument("--mmlu-letter-batch", type=int, default=16)
     parser.add_argument("--resume", action="store_true", help="Skip sections already present in --output-json.")
     parser.add_argument("--skip-mmlu", action="store_true", help="Skip 57-subject MMLU (faster zero-shot+code eval).")
+    parser.add_argument("--run-humaneval", action="store_true", help="Run OpenAI HumanEval (164 tasks, greedy Pass@1).")
+    parser.add_argument("--run-mbpp", action="store_true", help="Run MBPP-Sanitized (257 tasks, 3-shot greedy Pass@1).")
+    parser.add_argument("--code-max-tasks", type=int, default=None, help="Optional cap on HumanEval/MBPP task count.")
+    parser.add_argument("--code-max-tokens", type=int, default=256, help="Max generated tokens per HumanEval/MBPP task.")
     args = parser.parse_args()
 
     configure_rocm_env(enable_experimental_sdpa=True)
@@ -817,6 +1018,70 @@ def main() -> None:
         report["zero_shot"] = mc_results
         _save()
 
+    if "PIQA" not in done_mc:
+        piqa_ds = load_dataset("baber/piqa", split="validation")
+        piqa_items = [
+            (f"Question: {row['goal']}\nAnswer:", [row["sol1"], row["sol2"]], int(row["label"]))
+            for row in piqa_ds
+            if int(row["label"]) in {0, 1}
+        ]
+        mc_results.append(eval_mc_full(model, tok, piqa_items, device, args.dtype, "PIQA", batch_size=args.batch_size))
+        report["zero_shot"] = mc_results
+        _save()
+
+    if "ArithMark-3.0" not in done_mc:
+        am3_ds = load_dataset("AxiomicLabs/Arithmark-3.0", split="train")
+        am3_items = [
+            (row["ctx"], list(row["endings"]), int(row["label"]))
+            for row in am3_ds
+            if str(row["label"]).isdigit()
+        ]
+        mc_results.append(
+            eval_mc_full(
+                model, tok, am3_items, device, args.dtype, "ArithMark-3.0", batch_size=args.batch_size, norm_mode="token"
+            )
+        )
+        report["zero_shot"] = mc_results
+        _save()
+
+    # Compute exact Open SLM Leaderboard Intelligence Index (AxiomicLabs/Open_SLM_Leaderboard)
+    by_name = {r["name"]: r for r in mc_results}
+    def _norm_chance(pct: float, chance: float) -> float:
+        return ((pct - chance) / (100.0 - chance)) * 100.0
+
+    comps: list[float] = []
+    if "HellaSwag" in by_name:
+        comps.append(_norm_chance(by_name["HellaSwag"]["acc_norm"] * 100.0, 25.0))
+    if "ARC-Easy" in by_name or "ARC-Challenge" in by_name:
+        ae = by_name["ARC-Easy"]["acc_norm"] * 100.0 if "ARC-Easy" in by_name else None
+        ac = by_name["ARC-Challenge"]["acc_norm"] * 100.0 if "ARC-Challenge" in by_name else None
+        arc_comb = (ae + ac) / 2.0 if (ae is not None and ac is not None) else (ae if ae is not None else ac)
+        comps.append(_norm_chance(arc_comb, 25.0))
+    if "PIQA" in by_name:
+        comps.append(_norm_chance(by_name["PIQA"]["acc_norm"] * 100.0, 50.0))
+    if len(comps) >= 2:
+        ii_3 = sum(comps) / len(comps)
+        slm_idx: dict[str, Any] = {
+            "intelligence_index_no_am4": round(ii_3, 2),
+            "components": {
+                "hellaswag_norm": round(by_name["HellaSwag"]["acc_norm"] * 100.0, 2) if "HellaSwag" in by_name else None,
+                "arc_easy_norm": round(by_name["ARC-Easy"]["acc_norm"] * 100.0, 2) if "ARC-Easy" in by_name else None,
+                "arc_challenge_norm": round(by_name["ARC-Challenge"]["acc_norm"] * 100.0, 2) if "ARC-Challenge" in by_name else None,
+                "piqa_norm": round(by_name["PIQA"]["acc_norm"] * 100.0, 2) if "PIQA" in by_name else None,
+                "arithmark3_tok_norm": round(by_name["ArithMark-3.0"]["acc_norm"] * 100.0, 2) if "ArithMark-3.0" in by_name else None,
+            },
+        }
+        if "ArithMark-3.0" in by_name:
+            am3_n = _norm_chance(by_name["ArithMark-3.0"]["acc_norm"] * 100.0, 25.0)
+            slm_idx["intelligence_index_am3_proxy"] = round((sum(comps) + 0.75 * am3_n) / (len(comps) + 0.75), 2)
+        report["open_slm_leaderboard"] = slm_idx
+        print(
+            f"  [Open SLM II  ] 3-comp (HS+ARC+PIQA)={slm_idx['intelligence_index_no_am4']:.2f}"
+            + (f" | w/ AM3-proxy={slm_idx['intelligence_index_am3_proxy']:.2f}" if "intelligence_index_am3_proxy" in slm_idx else ""),
+            flush=True,
+        )
+        _save()
+
     # 5. MMLU Full Official Test Split (14,042 questions: Cloze + 5-shot Letter)
     if not args.skip_mmlu and "mmlu" not in report:
         print("\n=== 5. MMLU Full Test Split (57 Subjects, Cloze + 5-Shot Letter) ===", flush=True)
@@ -829,6 +1094,32 @@ def main() -> None:
             batch_size_letter=args.mmlu_letter_batch,
         )
         _save()
+
+    # 6. Industry Code Generation Benchmarks (HumanEval 164 + MBPP-Sanitized 257)
+    if args.run_humaneval and "humaneval" not in report:
+        print("\n=== 6a. OpenAI HumanEval (Greedy Pass@1) ===", flush=True)
+        report["humaneval"] = eval_humaneval(
+            model,
+            tok,
+            device,
+            dtype_name=args.dtype,
+            max_new_tokens=args.code_max_tokens,
+            max_tasks=args.code_max_tasks,
+        )
+        _save()
+
+    if args.run_mbpp and "mbpp" not in report:
+        print("\n=== 6b. MBPP-Sanitized (3-Shot Greedy Pass@1) ===", flush=True)
+        report["mbpp"] = eval_mbpp(
+            model,
+            tok,
+            device,
+            dtype_name=args.dtype,
+            max_new_tokens=args.code_max_tokens,
+            max_tasks=args.code_max_tasks,
+        )
+        _save()
+
     print(f"\nSaved complete release benchmark report to {out_p}", flush=True)
 
 
