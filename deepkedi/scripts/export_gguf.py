@@ -126,6 +126,7 @@ def export_to_gguf(
     tokenizer_dir: str | Path,
     output_path: str | Path,
     out_type: str = "f16",
+    model_name: str | None = None,
 ) -> Path:
     """Export a DeepKedi ``mla_moe`` (deepseek2) or ``dense`` (llama) checkpoint to GGUF."""
     ckpt_dir = Path(checkpoint_dir)
@@ -154,7 +155,7 @@ def export_to_gguf(
 
     arch_str = "deepseek2" if is_mla_moe else "llama"
     writer = gguf.GGUFWriter(str(out_path), arch=arch_str)
-    writer.add_name(cfg.name)
+    writer.add_name(model_name or cfg.name)
     writer.add_context_length(cfg.max_seq_len)
     writer.add_embedding_length(cfg.d_model)
     writer.add_block_count(cfg.n_layers)
@@ -309,9 +310,10 @@ def main() -> None:
         default="q8_0",
         choices=["f16", "bf16", "q8_0", "q5_0", "q4_0", "q4_1", "f32"],
     )
+    parser.add_argument("--name", type=str, default=None, help="Optional general.name override in GGUF metadata.")
     args = parser.parse_args()
 
-    export_to_gguf(args.checkpoint_dir, args.tokenizer_dir, args.output, out_type=args.out_type)
+    export_to_gguf(args.checkpoint_dir, args.tokenizer_dir, args.output, out_type=args.out_type, model_name=args.name)
 
 
 if __name__ == "__main__":

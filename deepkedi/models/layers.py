@@ -168,10 +168,20 @@ class RotaryEmbedding(nn.Module):
         self._max_cached = seq_len
 
     def forward(
-        self, seq_len: int, offset: int = 0, device: torch.device | None = None
+        self,
+        seq_len: int,
+        offset: int = 0,
+        device: torch.device | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        needed = seq_len + offset
         dev = device or self.inv_freq.device
+        if position_ids is not None:
+            needed = int(position_ids.max().item()) + 1 if position_ids.numel() > 0 else seq_len
+            if needed > self._max_cached or self.cos_cached.device != dev:
+                self._build_cache(max(needed, self._max_cached * 2, 256), device=dev)
+            pos = position_ids.to(dev)
+            return self.cos_cached[pos], self.sin_cached[pos]
+        needed = seq_len + offset
         if needed > self._max_cached or self.cos_cached.device != dev:
             self._build_cache(max(needed, self._max_cached * 2, 256), device=dev)
         return (
@@ -185,8 +195,13 @@ def apply_rope(
 ) -> torch.Tensor:
     """Apply rotary embedding to tensor of shape ``[B, H, T, D]``."""
     orig_dtype = x.dtype
-    cos = cos.unsqueeze(0).unsqueeze(0).to(torch.float32)
-    sin = sin.unsqueeze(0).unsqueeze(0).to(torch.float32)
+    if cos.ndim == 2:
+        cos = cos.unsqueeze(0).unsqueeze(0).to(torch.float32)
+        sin = sin.unsqueeze(0).unsqueeze(0).to(torch.float32)
+    else:
+        # [B, T, D] -> [B, 1, T, D]
+        cos = cos.unsqueeze(1).to(torch.float32)
+        sin = sin.unsqueeze(1).to(torch.float32)
     xf = x.float()
     half = xf.shape[-1] // 2
     x1, x2 = xf[..., :half], xf[..., half:]

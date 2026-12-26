@@ -79,6 +79,8 @@ class GQAAttention(nn.Module):
         x: torch.Tensor,
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         bsz, seq_len, _ = x.shape
 
@@ -90,7 +92,7 @@ class GQAAttention(nn.Module):
         k = self.k_norm(k)
 
         past_len = past_kv[0].shape[2] if past_kv is not None else 0
-        cos, sin = self.rope(seq_len, offset=past_len, device=x.device)
+        cos, sin = self.rope(seq_len, offset=past_len, device=x.device, position_ids=position_ids)
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
@@ -109,8 +111,23 @@ class GQAAttention(nn.Module):
 
         total_kv = k_exp.shape[2]
         drop_p = self.attn_dropout if self.training else 0.0
+        has_pad = attention_mask is not None and not bool(attention_mask.all())
 
-        if self.sliding_window is not None and total_kv > self.sliding_window:
+        if has_pad:
+            key_keep = attention_mask[:, -total_kv:].bool().unsqueeze(1).unsqueeze(2)
+            if seq_len == 1 and past_len > 0:
+                mask = key_keep
+            else:
+                q_pos = torch.arange(past_len, past_len + seq_len, device=x.device)
+                k_pos = torch.arange(0, total_kv, device=x.device)
+                causal = (k_pos[None, :] <= q_pos[:, None]).unsqueeze(0).unsqueeze(0)
+                mask = causal & key_keep
+            all_false = ~mask.any(dim=-1, keepdim=True)
+            mask = mask | all_false
+            out = F.scaled_dot_product_attention(
+                q, k_exp, v_exp, attn_mask=mask, dropout_p=drop_p, scale=self.softmax_scale
+            )
+        elif self.sliding_window is not None and total_kv > self.sliding_window:
             q_pos = torch.arange(past_len, past_len + seq_len, device=x.device)
             k_pos = torch.arange(0, total_kv, device=x.device)
             diff = q_pos[:, None] - k_pos[None, :]
@@ -217,6 +234,8 @@ class MLAAttention(nn.Module):
         x: torch.Tensor,
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         bsz, seq_len, _ = x.shape
 
@@ -235,7 +254,7 @@ class MLAAttention(nn.Module):
         k_rope = k_rope.unsqueeze(1)  # [B, 1, T, rope_head_dim]
 
         past_len = past_kv[0].shape[1] if past_kv is not None else 0
-        cos, sin = self.rope(seq_len, offset=past_len, device=x.device)
+        cos, sin = self.rope(seq_len, offset=past_len, device=x.device, position_ids=position_ids)
         q_rope = apply_rope(q_rope, cos, sin)
         k_rope = apply_rope(k_rope, cos, sin)
 
@@ -256,7 +275,22 @@ class MLAAttention(nn.Module):
         k_full = torch.cat([k_nope, k_rope_exp], dim=-1)
 
         drop_p = self.attn_dropout if self.training else 0.0
-        if past_len == 0:
+        has_pad = attention_mask is not None and not bool(attention_mask.all())
+        if has_pad:
+            key_keep = attention_mask[:, -total_kv:].bool().unsqueeze(1).unsqueeze(2)
+            if seq_len == 1 and past_len > 0:
+                mask = key_keep
+            else:
+                q_pos = torch.arange(past_len, past_len + seq_len, device=x.device)
+                k_pos = torch.arange(0, total_kv, device=x.device)
+                causal = (k_pos[None, :] <= q_pos[:, None]).unsqueeze(0).unsqueeze(0)
+                mask = causal & key_keep
+            all_false = ~mask.any(dim=-1, keepdim=True)
+            mask = mask | all_false
+            out = F.scaled_dot_product_attention(
+                q_full, k_full, v, attn_mask=mask, dropout_p=drop_p, scale=self.softmax_scale
+            )
+        elif past_len == 0:
             out = F.scaled_dot_product_attention(
                 q_full, k_full, v, is_causal=True, dropout_p=drop_p, scale=self.softmax_scale
             )
@@ -342,6 +376,8 @@ class GatedLinearAttention(nn.Module):
         x: torch.Tensor,
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         bsz, seq_len, _ = x.shape
         orig_dtype = x.dtype

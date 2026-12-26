@@ -93,6 +93,11 @@ class SFTConversationDataset(Dataset):
         self.pad_id = tokenizer.pad_id
         self.encoded: list[dict[str, list[int]]] = []
         for ex in examples:
+            if "raw_text" in ex and ex["raw_text"]:
+                ids = [tokenizer.bos_id] + tokenizer.encode(str(ex["raw_text"]), add_special_tokens=False)[: max_length - 2] + [tokenizer.eos_id]
+                if len(ids) >= 4:
+                    self.encoded.append({"input_ids": ids, "labels": list(ids), "loss_mask": [1] * len(ids)})
+                continue
             msgs: list[Message | dict[str, Any]] = ex["messages"]
             tools: Sequence[ToolDefinition | dict[str, Any]] | None = ex.get("tools")
             enc = tokenizer.encode_sft_example(
@@ -141,21 +146,28 @@ class PackedSFTDataset(Dataset):
         total_sup_tokens = 0
 
         for ex in examples:
-            msgs: list[Message | dict[str, Any]] = ex["messages"]
-            tools: Sequence[ToolDefinition | dict[str, Any]] | None = ex.get("tools")
-            enc = tokenizer.encode_sft_example(
-                msgs,
-                tools=tools,
-                max_length=pack_length,
-                train_on_thinking=train_on_thinking,
-            )
-            sup = sum(enc["loss_mask"])
-            if sup < 2:
-                continue
+            if "raw_text" in ex and ex["raw_text"]:
+                ids = [tokenizer.bos_id] + tokenizer.encode(str(ex["raw_text"]), add_special_tokens=False)[: pack_length - 2] + [tokenizer.eos_id]
+                if len(ids) < 4:
+                    continue
+                labels = list(ids)
+                sup = len(ids)
+            else:
+                msgs: list[Message | dict[str, Any]] = ex["messages"]
+                tools: Sequence[ToolDefinition | dict[str, Any]] | None = ex.get("tools")
+                enc = tokenizer.encode_sft_example(
+                    msgs,
+                    tools=tools,
+                    max_length=pack_length,
+                    train_on_thinking=train_on_thinking,
+                )
+                sup = sum(enc["loss_mask"])
+                if sup < 2:
+                    continue
+                ids = enc["input_ids"]
+                labels = enc["labels"]
             total_raw += 1
             total_sup_tokens += sup
-            ids = enc["input_ids"]
-            labels = enc["labels"]
 
             if cur_ids and len(cur_ids) + len(ids) > pack_length:
                 self.blocks.append({"input_ids": cur_ids, "labels": cur_labels})

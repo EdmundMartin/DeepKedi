@@ -31,6 +31,8 @@ from deepkedi.train.sft import run_sft
 
 
 def _serialize_example(ex: dict[str, Any]) -> dict[str, Any]:
+    if "raw_text" in ex and ex["raw_text"]:
+        return {"raw_text": str(ex["raw_text"])}
     msgs_out = []
     for m in ex["messages"]:
         if isinstance(m, Message):
@@ -46,6 +48,8 @@ def _serialize_example(ex: dict[str, Any]) -> dict[str, Any]:
 
 
 def _deserialize_example(obj: dict[str, Any]) -> dict[str, Any]:
+    if "raw_text" in obj and obj["raw_text"]:
+        return {"raw_text": str(obj["raw_text"])}
     msgs: list[Message] = []
     for m in obj["messages"]:
         tcs = None
@@ -66,6 +70,72 @@ def _deserialize_example(obj: dict[str, Any]) -> dict[str, Any]:
     return {"messages": msgs, "tools": obj.get("tools")}
 
 
+def _stream_math_cot_examples(n_math_cot: int, seed: int = 42) -> list[dict[str, Any]]:
+    """Load GSM8K train split formatted as step-by-step <|think|> + concise final answer."""
+    if n_math_cot <= 0:
+        return []
+    from datasets import load_dataset
+    import re
+
+    ds = load_dataset("openai/gsm8k", "main", split="train")
+    idxs = list(range(len(ds)))
+    random.Random(seed).shuffle(idxs)
+    out: list[dict[str, Any]] = []
+    for idx in idxs:
+        row = ds[idx]
+        q = str(row.get("question", "")).strip()
+        a = str(row.get("answer", "")).strip()
+        if "####" not in a or not q:
+            continue
+        rationale, final = a.rsplit("####", 1)
+        rationale = re.sub(r"<<[^>]+>>", "", rationale).strip()
+        final = final.strip()
+        if len(rationale) < 12 or not final:
+            continue
+        out.append(
+            {
+                "messages": [
+                    Message(role="system", content="You are DeepKedi, a careful math and reasoning assistant. Think step by step before answering."),
+                    Message(role="user", content=q),
+                    Message(role="assistant", thinking=rationale, content=f"The final answer is {final}."),
+                ],
+                "tools": None,
+            }
+        )
+        if len(out) >= n_math_cot:
+            break
+    return out
+
+
+def _stream_pretrain_replay_examples(n_replay: int) -> list[dict[str, Any]]:
+    """Stream raw prose/textbook/code completions to preserve base benchmark fidelity during SFT."""
+    if n_replay <= 0:
+        return []
+    from datasets import load_dataset
+
+    quotas = [
+        ("HuggingFaceFW/fineweb-edu", "sample-100BT", "text", int(round(n_replay * 0.50))),
+        ("HuggingFaceTB/cosmopedia", "openstax", "text", int(round(n_replay * 0.25))),
+        ("codeparrot/codeparrot-clean", None, "content", n_replay - int(round(n_replay * 0.50)) - int(round(n_replay * 0.25))),
+    ]
+    out: list[dict[str, Any]] = []
+    for repo, cfg, col, target in quotas:
+        if target <= 0:
+            continue
+        cnt = 0
+        ds = load_dataset(repo, cfg, split="train", streaming=True) if cfg else load_dataset(repo, split="train", streaming=True)
+        for row in ds:
+            txt = str(row.get(col, "")).strip()
+            if len(txt) < 200:
+                continue
+            # Keep compact high-signal slice (~1.5K tokens max) so packing stays dense
+            out.append({"raw_text": txt[:6000]})
+            cnt += 1
+            if cnt >= target:
+                break
+    return out
+
+
 def load_or_build_sft_cache(
     cache_path: Path,
     n_smoltalk: int,
@@ -73,19 +143,21 @@ def load_or_build_sft_cache(
     n_code: int,
     n_tools: int,
     n_think_synth: int,
+    n_math_cot: int = 0,
+    n_replay: int = 0,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
     if cache_path.exists():
         print(f"[Local SFT] Loading cached SFT mixture from {cache_path}...", flush=True)
         raw = json.loads(cache_path.read_text(encoding="utf-8"))
         examples = [_deserialize_example(x) for x in raw]
-        print(f"[Local SFT] Loaded {len(examples):,} cached conversations.", flush=True)
+        print(f"[Local SFT] Loaded {len(examples):,} cached examples.", flush=True)
         return examples
 
     print(
         f"[Local SFT] Streaming multi-domain SFT mix "
         f"(SmolTalk={n_smoltalk:,}, Tulu3={n_tulu3:,}, Code={n_code:,}, "
-        f"HermesTools={n_tools:,}, DeepKediThinkTools={n_think_synth:,})...",
+        f"MathCoT={n_math_cot:,}, HermesTools={n_tools:,}, ThinkTools={n_think_synth:,}, Replay={n_replay:,})...",
         flush=True,
     )
     examples = load_real_sft_mixture(
@@ -95,9 +167,13 @@ def load_or_build_sft_cache(
         n_tools=n_tools,
         seed=seed,
     )
+    if n_math_cot > 0:
+        examples.extend(_stream_math_cot_examples(n_math_cot=n_math_cot, seed=seed + 50))
     if n_think_synth > 0:
         synth = generate_tool_sft_dataset(n_samples=n_think_synth, seed=seed + 100)
         examples.extend(synth)
+    if n_replay > 0:
+        examples.extend(_stream_pretrain_replay_examples(n_replay=n_replay))
 
     rng = random.Random(seed)
     rng.shuffle(examples)
@@ -105,7 +181,7 @@ def load_or_build_sft_cache(
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     serialized = [_serialize_example(ex) for ex in examples]
     cache_path.write_text(json.dumps(serialized), encoding="utf-8")
-    print(f"[Local SFT] Cached {len(examples):,} conversations -> {cache_path}", flush=True)
+    print(f"[Local SFT] Cached {len(examples):,} examples -> {cache_path}", flush=True)
     return examples
 
 
@@ -166,6 +242,8 @@ def main() -> None:
     parser.add_argument("--n-code", type=int, default=4000)
     parser.add_argument("--n-tools", type=int, default=3000)
     parser.add_argument("--n-think-synth", type=int, default=2000)
+    parser.add_argument("--n-math-cot", type=int, default=0, help="GSM8K train step-by-step <|think|> math examples.")
+    parser.add_argument("--n-replay", type=int, default=0, help="Raw pretraining replay docs (FineWeb-Edu/OpenStax/CodeParrot) to prevent base benchmark regression.")
     parser.add_argument("--val-size", type=int, default=256)
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=2)
@@ -212,10 +290,15 @@ def main() -> None:
         n_code=args.n_code,
         n_tools=args.n_tools,
         n_think_synth=args.n_think_synth,
+        n_math_cot=args.n_math_cot,
+        n_replay=args.n_replay,
         seed=args.seed,
     )
-    val_examples = all_examples[: args.val_size]
-    train_examples = all_examples[args.val_size :]
+    # Keep held-out SFT val strictly chat conversations (not raw pretrain replay)
+    chat_val = [ex for ex in all_examples if "raw_text" not in ex][: args.val_size]
+    val_ids = {id(ex) for ex in chat_val}
+    val_examples = chat_val
+    train_examples = [ex for ex in all_examples if id(ex) not in val_ids]
     print(
         f"[Local SFT] Train={len(train_examples):,} convs | Val={len(val_examples):,} convs | "
         f"B={args.batch_size}, GA={args.grad_accum}, T={args.max_length} packed, lr={args.lr:.1e}, ep={args.epochs}",

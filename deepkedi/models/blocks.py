@@ -81,10 +81,18 @@ class TransformerBlock(nn.Module):
         use_cache: bool = False,
         step_cond: torch.Tensor | None = None,
         loop_step: int | None = None,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, Any, torch.Tensor]:
         # Attention sub-layer
         attn_in = self._norm(self.attn_norm, x, step_cond)
-        attn_out, present_kv = self.attn(attn_in, past_kv=past_kv, use_cache=use_cache)
+        attn_out, present_kv = self.attn(
+            attn_in,
+            past_kv=past_kv,
+            use_cache=use_cache,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+        )
         x = x + attn_out
 
         # FFN / MoE sub-layer
@@ -161,10 +169,18 @@ class MHCTransformerBlock(nn.Module):
         use_cache: bool = False,
         step_cond: torch.Tensor | None = None,
         loop_step: int | None = None,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, Any, torch.Tensor]:
         def _attn_fn(x_in: torch.Tensor):
             normed = self.inner._norm(self.inner.attn_norm, x_in, step_cond)
-            return self.inner.attn(normed, past_kv=past_kv, use_cache=use_cache)
+            return self.inner.attn(
+                normed,
+                past_kv=past_kv,
+                use_cache=use_cache,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+            )
 
         streams, present_kv = self._mhc_sublayer(
             streams,

@@ -177,7 +177,7 @@ def _score_pairs_raw_and_norm(
     pad_id = tok.pad_id
     # Build token-budgeted batches so long sequences (e.g. SciQ passages / 5-shot MMLU)
     # never spike VRAM or trigger Windows ROCm TDR timeouts.
-    max_batch_tokens = 4096
+    max_batch_tokens = 2048
     batches: list[list[tuple[int, list[int], int, int]]] = []
     cur_b: list[tuple[int, list[int], int, int]] = []
     for item in prepared:
@@ -285,6 +285,7 @@ def eval_mmlu_full(
     dtype_name: str,
     batch_size_cloze: int = 64,
     batch_size_letter: int = 16,
+    cloze_only: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     ds_test = load_dataset("cais/mmlu", "all", split="test")
@@ -343,94 +344,95 @@ def eval_mmlu_full(
             cloze_biomed_tot += 1
 
     # ---- 2. MMLU Letter (up to 5-shot from dev split, single forward pass per question!) ----
-    def _fmt_q(row: dict[str, Any], include_ans: bool) -> str:
-        ch = row["choices"]
-        s = (
-            f"{row['question'].strip()}\n"
-            f"A. {ch[0]}\nB. {ch[1]}\nC. {ch[2]}\nD. {ch[3]}\n"
-            f"Answer:"
-        )
-        if include_ans:
-            s += f" {letters[int(row['answer'])]}\n\n"
-        return s
-
     letter_items: list[tuple[int, list[int], str, int]] = []
     skipped = 0
     few_shot_counts: list[int] = []
-    for idx, row in enumerate(ds_test):
-        subj = row["subject"]
-        header = f"The following are multiple choice questions (with answers) about {subj.replace('_', ' ')}.\n\n"
-        q_str = _fmt_q(row, include_ans=False)
-        q_ids = tok.encode(q_str, add_special_tokens=False)
-        h_ids = tok.encode(header, add_special_tokens=False)
-        if len(h_ids) + len(q_ids) >= max_seq - 2:
-            if len(q_ids) >= max_seq - 2:
-                skipped += 1
-                continue
-            h_ids = []
-
-        # Greedily add up to 5 same-subject dev examples while fitting max_seq
-        shots_ids: list[int] = []
-        n_shots = 0
-        for d_row in dev_by_subj.get(subj, [])[:5]:
-            d_ids = tok.encode(_fmt_q(d_row, include_ans=True), add_special_tokens=False)
-            if len(h_ids) + len(shots_ids) + len(d_ids) + len(q_ids) <= max_seq - 2:
-                shots_ids.extend(d_ids)
-                n_shots += 1
-        full_ids = h_ids + shots_ids + q_ids
-        few_shot_counts.append(n_shots)
-        letter_items.append((idx, full_ids, subj, int(row["answer"])))
-
-    print(
-        f"  [MMLU Letter] Scoring {len(letter_items):,} questions (skipped {skipped}, avg {np.mean(few_shot_counts):.2f}-shot)...",
-        flush=True,
-    )
-    letter_items.sort(key=lambda it: len(it[1]))
-    pad_id = tok.pad_id
     letter_cat_ok: dict[str, int] = defaultdict(int)
     letter_cat_tot: dict[str, int] = defaultdict(int)
     letter_biomed_ok = 0
     letter_biomed_tot = 0
     letter_ok = 0
-    max_letter_tokens = 4096
-    l_batches: list[list[tuple[int, list[int], str, int]]] = []
-    cur_lb: list[tuple[int, list[int], str, int]] = []
-    for item in letter_items:
-        ilen = len(item[1])
-        if cur_lb and (len(cur_lb) >= batch_size_letter or (len(cur_lb) + 1) * ilen > max_letter_tokens):
-            l_batches.append(cur_lb)
-            cur_lb = []
-        cur_lb.append(item)
-    if cur_lb:
-        l_batches.append(cur_lb)
-    total_b = len(l_batches)
-    t_let = time.perf_counter()
 
-    for b_idx, chunk in enumerate(l_batches):
-        max_len = len(chunk[-1][1])
-        bsz = len(chunk)
-        x = torch.full((bsz, max_len), pad_id, dtype=torch.long, device=device)
-        last_pos = []
-        for row_i, (_, full, _, _) in enumerate(chunk):
-            x[row_i, : len(full)] = torch.tensor(full, dtype=torch.long, device=device)
-            last_pos.append(len(full) - 1)
-        with get_autocast_ctx(dtype_name, device):
-            logits = model(x).logits  # [B, T, V]
-        for row_i, (_, _, subj, gold) in enumerate(chunk):
-            last_l = logits[row_i, last_pos[row_i]].float()
-            l_scores = [float(last_l[tid].item()) for tid in letter_tok_ids]
-            pred = int(max(range(4), key=lambda i: l_scores[i]))
-            hit = int(pred == gold)
-            letter_ok += hit
-            cat = MMLU_SUBCATEGORIES.get(subj, "Other")
-            letter_cat_ok[cat] += hit
-            letter_cat_tot[cat] += 1
-            if subj in MMLU_BIO_MED:
-                letter_biomed_ok += hit
-                letter_biomed_tot += 1
-        del x, logits
-        if total_b >= 20 and ((b_idx + 1) % max(1, total_b // 4) == 0):
-            print(f"    [MMLU-Letter] {100.0*(b_idx+1)/total_b:5.1f}% ({time.perf_counter() - t_let:.1f}s)", flush=True)
+    if not cloze_only:
+        def _fmt_q(row: dict[str, Any], include_ans: bool) -> str:
+            ch = row["choices"]
+            s = (
+                f"{row['question'].strip()}\n"
+                f"A. {ch[0]}\nB. {ch[1]}\nC. {ch[2]}\nD. {ch[3]}\n"
+                f"Answer:"
+            )
+            if include_ans:
+                s += f" {letters[int(row['answer'])]}\n\n"
+            return s
+
+        for idx, row in enumerate(ds_test):
+            subj = row["subject"]
+            header = f"The following are multiple choice questions (with answers) about {subj.replace('_', ' ')}.\n\n"
+            q_str = _fmt_q(row, include_ans=False)
+            q_ids = tok.encode(q_str, add_special_tokens=False)
+            h_ids = tok.encode(header, add_special_tokens=False)
+            if len(h_ids) + len(q_ids) >= max_seq - 2:
+                if len(q_ids) >= max_seq - 2:
+                    skipped += 1
+                    continue
+                h_ids = []
+
+            shots_ids: list[int] = []
+            n_shots = 0
+            for d_row in dev_by_subj.get(subj, [])[:5]:
+                d_ids = tok.encode(_fmt_q(d_row, include_ans=True), add_special_tokens=False)
+                if len(h_ids) + len(shots_ids) + len(d_ids) + len(q_ids) <= max_seq - 2:
+                    shots_ids.extend(d_ids)
+                    n_shots += 1
+            full_ids = h_ids + shots_ids + q_ids
+            few_shot_counts.append(n_shots)
+            letter_items.append((idx, full_ids, subj, int(row["answer"])))
+
+        print(
+            f"  [MMLU Letter] Scoring {len(letter_items):,} questions (skipped {skipped}, avg {np.mean(few_shot_counts):.2f}-shot)...",
+            flush=True,
+        )
+        letter_items.sort(key=lambda it: len(it[1]))
+        pad_id = tok.pad_id
+        max_letter_tokens = 2048
+        l_batches: list[list[tuple[int, list[int], str, int]]] = []
+        cur_lb: list[tuple[int, list[int], str, int]] = []
+        for item in letter_items:
+            ilen = len(item[1])
+            if cur_lb and (len(cur_lb) >= batch_size_letter or (len(cur_lb) + 1) * ilen > max_letter_tokens):
+                l_batches.append(cur_lb)
+                cur_lb = []
+            cur_lb.append(item)
+        if cur_lb:
+            l_batches.append(cur_lb)
+        total_b = len(l_batches)
+        t_let = time.perf_counter()
+
+        for b_idx, chunk in enumerate(l_batches):
+            max_len = len(chunk[-1][1])
+            bsz = len(chunk)
+            x = torch.full((bsz, max_len), pad_id, dtype=torch.long, device=device)
+            last_pos = []
+            for row_i, (_, full, _, _) in enumerate(chunk):
+                x[row_i, : len(full)] = torch.tensor(full, dtype=torch.long, device=device)
+                last_pos.append(len(full) - 1)
+            with get_autocast_ctx(dtype_name, device):
+                logits = model(x).logits  # [B, T, V]
+            for row_i, (_, _, subj, gold) in enumerate(chunk):
+                last_l = logits[row_i, last_pos[row_i]].float()
+                l_scores = [float(last_l[tid].item()) for tid in letter_tok_ids]
+                pred = int(max(range(4), key=lambda i: l_scores[i]))
+                hit = int(pred == gold)
+                letter_ok += hit
+                cat = MMLU_SUBCATEGORIES.get(subj, "Other")
+                letter_cat_ok[cat] += hit
+                letter_cat_tot[cat] += 1
+                if subj in MMLU_BIO_MED:
+                    letter_biomed_ok += hit
+                    letter_biomed_tot += 1
+            del x, logits
+            if total_b >= 20 and ((b_idx + 1) % max(1, total_b // 4) == 0):
+                print(f"    [MMLU-Letter] {100.0*(b_idx+1)/total_b:5.1f}% ({time.perf_counter() - t_let:.1f}s)", flush=True)
 
     categories = {}
     for cat in ("STEM", "Humanities", "Social Sciences", "Other"):
@@ -901,6 +903,7 @@ def main() -> None:
     parser.add_argument("--mmlu-letter-batch", type=int, default=16)
     parser.add_argument("--resume", action="store_true", help="Skip sections already present in --output-json.")
     parser.add_argument("--skip-mmlu", action="store_true", help="Skip 57-subject MMLU (faster zero-shot+code eval).")
+    parser.add_argument("--mmlu-cloze-only", action="store_true", help="Run 0-shot MMLU Cloze only (skip slow 5-shot Letter).")
     parser.add_argument("--run-humaneval", action="store_true", help="Run OpenAI HumanEval (164 tasks, greedy Pass@1).")
     parser.add_argument("--run-mbpp", action="store_true", help="Run MBPP-Sanitized (257 tasks, 3-shot greedy Pass@1).")
     parser.add_argument("--code-max-tasks", type=int, default=None, help="Optional cap on HumanEval/MBPP task count.")
@@ -1092,6 +1095,7 @@ def main() -> None:
             args.dtype,
             batch_size_cloze=args.batch_size,
             batch_size_letter=args.mmlu_letter_batch,
+            cloze_only=args.mmlu_cloze_only,
         )
         _save()
 

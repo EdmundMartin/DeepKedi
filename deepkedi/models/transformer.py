@@ -244,17 +244,33 @@ class DeepKediForCausalLM(nn.Module):
         use_cache: bool,
         step_cond: torch.Tensor | None,
         loop_step: int | None,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, Any, torch.Tensor]:
         if self.grad_checkpointing and self.training and not use_cache:
             def _fn(x_in: torch.Tensor, sc: torch.Tensor | None):
                 out, _, aux = block(
-                    x_in, past_kv=None, use_cache=False, step_cond=sc, loop_step=loop_step
+                    x_in,
+                    past_kv=None,
+                    use_cache=False,
+                    step_cond=sc,
+                    loop_step=loop_step,
+                    attention_mask=attention_mask,
+                    position_ids=position_ids,
                 )
                 return out, aux
 
             out, aux = grad_ckpt(_fn, h, step_cond, use_reentrant=False)
             return out, None, aux
-        return block(h, past_kv=past_kv, use_cache=use_cache, step_cond=step_cond, loop_step=loop_step)
+        return block(
+            h,
+            past_kv=past_kv,
+            use_cache=use_cache,
+            step_cond=step_cond,
+            loop_step=loop_step,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+        )
 
     def _inject_input(self, h: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
         mode = self.cfg.loop.input_injection
@@ -296,6 +312,8 @@ class DeepKediForCausalLM(nn.Module):
         past_key_values: list[Any] | None = None,
         use_cache: bool = False,
         num_loops: int | None = None,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
     ) -> CausalLMOutput:
         h = self.embed_drop(self.embed_tokens(input_ids))  # [B, T, D]
         if self.use_mhc:
@@ -313,7 +331,16 @@ class DeepKediForCausalLM(nn.Module):
 
         if not self.is_looped:
             for block in self.core:
-                h, pkv, aux = self._run_block(block, h, _next_past(), use_cache, None, None)
+                h, pkv, aux = self._run_block(
+                    block,
+                    h,
+                    _next_past(),
+                    use_cache,
+                    None,
+                    None,
+                    attention_mask=attention_mask,
+                    position_ids=position_ids,
+                )
                 total_aux = total_aux + aux
                 if use_cache and present_kvs is not None:
                     present_kvs.append(pkv)
@@ -546,27 +573,49 @@ class DeepKediForCausalLM(nn.Module):
         repetition_penalty: float = 1.0,
         stop_token_ids: set[int] | None = None,
         num_loops: int | None = None,
+        attention_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Autoregressive generation with exact KV caching (supports Looped & Non-Looped)."""
+        """Autoregressive generation with exact KV caching (supports left-padded multi-prompt batches)."""
         was_training = self.training
         self.eval()
 
         stop_ids = stop_token_ids or {self.cfg.eos_token_id}
         generated = input_ids
+        bsz = input_ids.size(0)
+        dev = input_ids.device
         past_kv = None
-        finished = torch.zeros(input_ids.size(0), dtype=torch.bool, device=input_ids.device)
+        finished = torch.zeros(bsz, dtype=torch.bool, device=dev)
+
+        cur_attn_mask: torch.Tensor | None = None
+        next_pos: torch.Tensor | None = None
+        if attention_mask is not None:
+            cur_attn_mask = attention_mask.to(device=dev, dtype=torch.bool)
+            prefill_pos = (cur_attn_mask.long().cumsum(dim=-1) - 1).clamp(min=0)
+            next_pos = prefill_pos[:, -1:].clone()
+        else:
+            prefill_pos = None
 
         for step in range(max_new_tokens):
             cur_in = generated if step == 0 else generated[:, -1:]
-            # Respect max_seq_len if KV cache disabled or exceeded
             if generated.size(1) >= self.cfg.max_seq_len:
                 break
-            out = self(cur_in, past_key_values=past_kv, use_cache=True, num_loops=num_loops)
+            if cur_attn_mask is not None:
+                cur_pos = prefill_pos if step == 0 else next_pos
+                out = self(
+                    cur_in,
+                    past_key_values=past_kv,
+                    use_cache=True,
+                    num_loops=num_loops,
+                    attention_mask=cur_attn_mask,
+                    position_ids=cur_pos,
+                )
+            else:
+                out = self(cur_in, past_key_values=past_kv, use_cache=True, num_loops=num_loops)
             past_kv = out.past_key_values
             next_logits = out.logits[:, -1, :].float()
 
             if repetition_penalty != 1.0:
-                for b_idx in range(generated.size(0)):
+                for b_idx in range(bsz):
                     prev_ids = generated[b_idx].unique()
                     scores = next_logits[b_idx, prev_ids]
                     next_logits[b_idx, prev_ids] = torch.where(
@@ -602,6 +651,11 @@ class DeepKediForCausalLM(nn.Module):
                 next_token,
             )
             generated = torch.cat([generated, next_token], dim=1)
+
+            if cur_attn_mask is not None and next_pos is not None:
+                # Active tokens get mask=True; finished trailing pads get mask=False
+                cur_attn_mask = torch.cat([cur_attn_mask, (~finished).unsqueeze(-1)], dim=1)
+                next_pos = next_pos + (~finished).long().unsqueeze(-1)
 
             for sid in stop_ids:
                 finished = finished | (next_token.squeeze(-1) == sid)

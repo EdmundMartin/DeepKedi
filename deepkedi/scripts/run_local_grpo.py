@@ -10,6 +10,7 @@ from typing import Any
 
 import torch
 
+from deepkedi.data.grpo_tasks import compute_multidomain_reward, generate_multidomain_grpo_prompts
 from deepkedi.data.synthetic_tasks import generate_grpo_math_tool_prompts
 from deepkedi.tokenizer import DeepKediTokenizer
 from deepkedi.train.grpo import GRPOConfig, GRPOTrainer, compute_tool_math_reward
@@ -24,10 +25,13 @@ def evaluate_verifiable_prompts(
     device: torch.device,
     dtype_name: str = "bf16",
     max_new_tokens: int = 96,
+    multidomain: bool = False,
 ) -> dict[str, Any]:
     model.eval()
     stop_ids = {tok.im_end_id, tok.eos_id}
-    totals = {"total": 0.0, "format": 0.0, "think": 0.0, "tool": 0.0, "answer": 0.0}
+    rfn = compute_multidomain_reward if multidomain else compute_tool_math_reward
+    totals = {"total": 0.0, "format": 0.0, "think": 0.0, "tool": 0.0, "answer": 0.0, "task": 0.0}
+    per_domain: dict[str, list[float]] = {}
     samples = []
     for i, item in enumerate(prompts):
         p_str = tok.render_chat(
@@ -43,12 +47,15 @@ def evaluate_verifiable_prompts(
                 stop_token_ids=stop_ids,
             )
         comp = tok.decode(gen[0, len(p_ids) :].tolist(), skip_special_tokens=False)
-        r = compute_tool_math_reward(comp, item, tok)
+        r = rfn(comp, item, tok)
         for k in totals:
-            totals[k] += r[k]
-        if i < 4:
+            totals[k] += r.get(k, 0.0)
+        dom = item.get("domain", "tool")
+        per_domain.setdefault(dom, []).append(r["total"])
+        if i < 6:
             samples.append(
                 {
+                    "domain": dom,
                     "user": item["messages"][-1].content,
                     "expected_tool": item.get("expected_tool"),
                     "expected_answer": item.get("expected_answer"),
@@ -57,6 +64,16 @@ def evaluate_verifiable_prompts(
                 }
             )
     n = max(len(prompts), 1)
+    if multidomain:
+        return {
+            "n": len(prompts),
+            "mean_reward": round(totals["total"] / n, 4),
+            "format_valid_rate": round((totals["format"] / 0.15) / n, 4),
+            "think_rate": round((totals["think"] / 0.15) / n, 4),
+            "task_score": round((totals["task"] / 0.70) / n, 4),
+            "per_domain_reward": {d: round(sum(v) / len(v), 4) for d, v in sorted(per_domain.items())},
+            "samples": samples,
+        }
     return {
         "n": len(prompts),
         "mean_reward": round(totals["total"] / n, 4),
@@ -80,6 +97,9 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--kl-coef", type=float, default=0.04)
     parser.add_argument("--eval-size", type=int, default=32)
+    parser.add_argument("--train-prompts", type=int, default=400)
+    parser.add_argument("--multidomain", action="store_true", help="Use 6-domain verifiable GRPO suite (Tools, Math, MBPP Code, IFEval, Logic, Reading).")
+    parser.add_argument("--grad-checkpointing", action="store_true")
     parser.add_argument("--dtype", type=str, default="bf16")
     parser.add_argument("--seed", type=int, default=123)
     args = parser.parse_args()
@@ -95,20 +115,36 @@ def main() -> None:
 
     print(f"[Local GRPO] Loading SFT checkpoint {args.sft_checkpoint} onto {device}...", flush=True)
     model = load_checkpoint(args.sft_checkpoint, device=device)
+    model.grad_checkpointing = args.grad_checkpointing
 
-    train_prompts = generate_grpo_math_tool_prompts(n_samples=256, seed=args.seed)
-    eval_prompts = generate_grpo_math_tool_prompts(n_samples=args.eval_size, seed=args.seed + 999)
+    if args.multidomain:
+        train_prompts = generate_multidomain_grpo_prompts(n_samples=args.train_prompts, seed=args.seed)
+        eval_prompts = generate_multidomain_grpo_prompts(n_samples=args.eval_size, seed=args.seed + 999)
+        rfn = compute_multidomain_reward
+    else:
+        train_prompts = generate_grpo_math_tool_prompts(n_samples=256, seed=args.seed)
+        eval_prompts = generate_grpo_math_tool_prompts(n_samples=args.eval_size, seed=args.seed + 999)
+        rfn = compute_tool_math_reward
 
     print(f"\n=== [1/3] Pre-GRPO Verifiable Evaluation ({len(eval_prompts)} held-out prompts) ===", flush=True)
-    pre_eval = evaluate_verifiable_prompts(model, tok, eval_prompts, device, args.dtype, args.max_new_tokens)
-    print(
-        f"  Pre-GRPO  | reward={pre_eval['mean_reward']:.3f} | fmt={pre_eval['format_valid_rate']:.1%} | "
-        f"think={pre_eval['think_rate']:.1%} | tool={pre_eval['tool_decision_rate']:.1%} | ans={pre_eval['answer_acc']:.1%}",
-        flush=True,
+    pre_eval = evaluate_verifiable_prompts(
+        model, tok, eval_prompts, device, args.dtype, args.max_new_tokens, multidomain=args.multidomain
     )
+    if args.multidomain:
+        print(
+            f"  Pre-GRPO  | reward={pre_eval['mean_reward']:.3f} | fmt={pre_eval['format_valid_rate']:.1%} | "
+            f"task={pre_eval['task_score']:.1%} | per_dom={pre_eval['per_domain_reward']}",
+            flush=True,
+        )
+    else:
+        print(
+            f"  Pre-GRPO  | reward={pre_eval['mean_reward']:.3f} | fmt={pre_eval['format_valid_rate']:.1%} | "
+            f"think={pre_eval['think_rate']:.1%} | tool={pre_eval['tool_decision_rate']:.1%} | ans={pre_eval['answer_acc']:.1%}",
+            flush=True,
+        )
 
     print(
-        f"\n=== [2/3] Running GRPO RL ({args.steps} steps, P={args.prompts_per_step}, G={args.group_size}, lr={args.lr:.1e}, kl={args.kl_coef}) ===",
+        f"\n=== [2/3] Running GRPO RL ({args.steps} steps, P={args.prompts_per_step}, G={args.group_size}, lr={args.lr:.1e}, kl={args.kl_coef}, multidomain={args.multidomain}) ===",
         flush=True,
     )
     grpo_cfg = GRPOConfig(
@@ -123,16 +159,25 @@ def main() -> None:
         dtype=args.dtype,
         seed=args.seed,
     )
-    trainer = GRPOTrainer(model, tok, grpo_cfg)
+    trainer = GRPOTrainer(model, tok, grpo_cfg, reward_fn=rfn)
     grpo_summary = trainer.train(train_prompts, output_dir=out_dir, verbose=True)
 
     print(f"\n=== [3/3] Post-GRPO Verifiable Evaluation ({len(eval_prompts)} held-out prompts) ===", flush=True)
-    post_eval = evaluate_verifiable_prompts(model, tok, eval_prompts, device, args.dtype, args.max_new_tokens)
-    print(
-        f"  Post-GRPO | reward={post_eval['mean_reward']:.3f} | fmt={post_eval['format_valid_rate']:.1%} | "
-        f"think={post_eval['think_rate']:.1%} | tool={post_eval['tool_decision_rate']:.1%} | ans={post_eval['answer_acc']:.1%}",
-        flush=True,
+    post_eval = evaluate_verifiable_prompts(
+        model, tok, eval_prompts, device, args.dtype, args.max_new_tokens, multidomain=args.multidomain
     )
+    if args.multidomain:
+        print(
+            f"  Post-GRPO | reward={post_eval['mean_reward']:.3f} | fmt={post_eval['format_valid_rate']:.1%} | "
+            f"task={post_eval['task_score']:.1%} | per_dom={post_eval['per_domain_reward']}",
+            flush=True,
+        )
+    else:
+        print(
+            f"  Post-GRPO | reward={post_eval['mean_reward']:.3f} | fmt={post_eval['format_valid_rate']:.1%} | "
+            f"think={post_eval['think_rate']:.1%} | tool={post_eval['tool_decision_rate']:.1%} | ans={post_eval['answer_acc']:.1%}",
+            flush=True,
+        )
     print("\n--- Post-GRPO Live Samples ---", flush=True)
     for s in post_eval["samples"]:
         print(f"  USER: {s['user']} (expect tool={s['expected_tool']}, ans={s['expected_answer']})")

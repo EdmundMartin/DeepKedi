@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeepKedi Cyber Deck // Neural Terminal</title>
-<meta name="description" content="Chat with DeepKedi-216M-A98M-Instruct (from-scratch DeepSeek-style MLA-MoE) directly in your browser with live thinking traces & 2-turn tool execution.">
+<meta name="description" content="Chat with DeepKedi-376M-A149M-Instruct and DeepKedi-216M-A98M-Instruct (from-scratch DeepSeek-style MLA-MoE) directly in your browser with live thinking traces & 2-turn tool execution.">
 <link rel="icon" href="assets/cyber_kedi.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap">
@@ -278,22 +278,22 @@
         <h1>DeepKedi Cyber Deck</h1>
         <span class="badge">MLA-MoE // WASM</span>
       </div>
-      <p><b>Neural link online.</b> Chat locally in your browser with <b>DeepKedi-216M-A98M-Instruct</b> — a from-scratch
-        DeepSeek-V3-style MLA + Mixture-of-Experts cyber-cat trained with SFT &amp; verifiable GRPO RL.</p>
+      <p><b>Neural link online.</b> Chat locally in your browser with <b>DeepKedi-376M-A149M-Instruct</b> (25B tokens) &amp; <b>DeepKedi-216M-A98M-Instruct</b> — from-scratch
+        DeepSeek-V3-style MLA + Mixture-of-Experts cyber-cats trained with SFT &amp; verifiable GRPO RL.</p>
     </div>
   </header>
 
   <div class="telemetry">
     <div class="stat"><div class="k">Core Status</div><div class="v green" id="statStatus"><span class="dot" id="statDot"></span> STANDBY</div></div>
-    <div class="stat"><div class="k">Active / Total</div><div class="v" id="statParams">97.6M / 215.6M</div></div>
+    <div class="stat"><div class="k">Active / Total</div><div class="v" id="statParams">149.2M / 375.7M</div></div>
     <div class="stat"><div class="k">Decode Speed</div><div class="v amber" id="statSpeed">-- tok/s</div></div>
     <div class="stat"><div class="k">Context Window</div><div class="v" id="statCtx">0 / 2048</div></div>
   </div>
 
   <div class="notice">
-    ⚡ <b>Compact 97.6M-active research model running 100% inside your browser</b> via WebAssembly (<code>wllama</code>).
-    Strong at short Python algorithms and verified 2-turn <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> workflows
-    (calculator, unit conversion, string stats), but like any ~200M scratch model it still hallucinates specific trivia &amp; mental math. Nothing you type leaves your device.
+    ⚡ <b>Compact 149M/98M-active scratch MLA-MoE research models running 100% inside your browser</b> via WebAssembly (<code>wllama</code>).
+    Strong at Python algorithms (<code>17.1%</code> HumanEval, <code>9/9</code> probes), science (<code>79.6%</code> SciQ), and verified 2-turn <code>&lt;|think|&gt;</code> + <code>&lt;|tool_call|&gt;</code> workflows
+    (calculator, unit conversion, string stats), though like any sub-400M scratch model it can still hallucinate obscure trivia &amp; mental math. Nothing you type leaves your device.
   </div>
 
   <div class="panel">
@@ -350,8 +350,10 @@
 
   <footer>
     From-scratch MLA-MoE · runs locally on <a href="https://github.com/ngxson/wllama" target="_blank" rel="noopener">wllama</a> (llama.cpp WASM) ·
-    <a href="https://huggingface.co/edededdy/DeepKedi-216M-A98M-Instruct" target="_blank" rel="noopener">Instruct Weights &amp; GGUFs</a> ·
-    <a href="https://huggingface.co/edededdy/DeepKedi-216M-A98M-base" target="_blank" rel="noopener">Base Model</a> ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-376M-A149M-Instruct" target="_blank" rel="noopener">376M Instruct</a> ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-376M-A149M-Instruct-GGUF" target="_blank" rel="noopener">376M GGUFs</a> ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-376M-A149M-Base" target="_blank" rel="noopener">376M Base</a> ·
+    <a href="https://huggingface.co/edededdy/DeepKedi-216M-A98M-Instruct" target="_blank" rel="noopener">216M Instruct</a> ·
     <a href="https://github.com/EdmundMartin/DeepKedi" target="_blank" rel="noopener">GitHub Source</a> ⚡
   </footer>
 </div>
@@ -360,39 +362,52 @@
 import { Wllama } from "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/index.js";
 const WASM = { default: "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.8.1/esm/wasm/wllama.wasm" };
 
-// Pin the verified GGUF revision (qwen2 pre-tokenizer + USER_DEFINED think/tool tags)
-// so returning browsers bust any older cached GGUF cleanly while caching this revision thereafter.
-const HF_REV = "490ed1ee45fbee0f729acb9a577dbf308a2579e3";
-const HF_REPO = "edededdy/DeepKedi-216M-A98M-Instruct";
+// Pin verified GGUF revisions per repository so returning browsers cache cleanly.
+const REPO_376M = "edededdy/DeepKedi-376M-A149M-Instruct-GGUF";
+const REV_376M  = "beb1c100ca7f6997bf7ed2a5d625ddcf836baa5c";
+const REPO_216M = "edededdy/DeepKedi-216M-A98M-Instruct";
+const REV_216M  = "490ed1ee45fbee0f729acb9a577dbf308a2579e3";
 
 const MODELS = [
   {
-    id: "216m-q8_0",
-    name: "⚡ DeepKedi-216M-A98M · Q8_0 (220 MB, Recommended)",
-    file: "DeepKedi-216M-A98M-Instruct-Q8_0.gguf",
-    mb: 220, ctx: 2048, active: "97.6M / 215.6M",
-    card: "<b>Recommended near-lossless 8-bit core.</b> 16-layer MLA + DeepSeekMoE (8 routed top-2 + 1 shared, <code>0/128</code> dead experts). Pretrained on <code>7.3B</code> tokens + 20K SFT + verifiable GRPO RL. <code>100%</code> tool-call &amp; thinking format · <code>SciQ 57.6%</code> · <code>ARC-Easy 40.7%</code>."
+    id: "376m-q8_0",
+    repo: REPO_376M, rev: REV_376M,
+    name: "⚡ DeepKedi-376M-A149M · Q8_0 (382 MB, Flagship Recommended)",
+    file: "DeepKedi-376M-A149M-Instruct-Q8_0.gguf",
+    mb: 382, ctx: 2048, active: "149.2M / 375.7M",
+    card: "<b>Flagship 25B-token near-lossless 8-bit core.</b> 18-layer MLA + DeepSeekMoE (2 dense prelude + 16 MoE w/ 10 routed top-2 + 1 shared, <code>0/160</code> dead). 32K SFT w/ 7.5% replay + 100-step 6-domain GRPO. <code>HumanEval 17.1%</code> · <code>SciQ 79.6%</code> · <code>PIQA 66.4%</code> · <code>Open SLM II 24.87</code>."
   },
   {
-    id: "216m-q5_0",
-    name: "🔋 DeepKedi-216M-A98M · Q5_0 (143 MB, Balanced)",
-    file: "DeepKedi-216M-A98M-Instruct-Q5_0.gguf",
-    mb: 143, ctx: 2048, active: "97.6M / 215.6M",
-    card: "<b>Balanced 5-bit core.</b> ~35% smaller download than Q8_0 while preserving strong Python generation and verified 2-turn <code>&lt;|think|&gt;</code> / <code>&lt;|tool_call|&gt;</code> execution."
+    id: "376m-q5_0",
+    repo: REPO_376M, rev: REV_376M,
+    name: "🔋 DeepKedi-376M-A149M · Q5_0 (248 MB, Balanced Flagship)",
+    file: "DeepKedi-376M-A149M-Instruct-Q5_0.gguf",
+    mb: 248, ctx: 2048, active: "149.2M / 375.7M",
+    card: "<b>Balanced 5-bit flagship core.</b> ~35% smaller download than 376M Q8_0 while preserving strong Python generation, <code>&lt;|think|&gt;</code> traces, and verified 2-turn tool calling."
+  },
+  {
+    id: "376m-q4_0",
+    repo: REPO_376M, rev: REV_376M,
+    name: "🚀 DeepKedi-376M-A149M · Q4_0 (203 MB, Fast Flagship)",
+    file: "DeepKedi-376M-A149M-Instruct-Q4_0.gguf",
+    mb: 203, ctx: 2048, active: "149.2M / 375.7M",
+    card: "<b>Compact 4-bit flagship core (~203 MB).</b> Fast initial download with full 25B-token knowledge and 6-domain GRPO alignment."
+  },
+  {
+    id: "216m-q8_0",
+    repo: REPO_216M, rev: REV_216M,
+    name: "🐾 DeepKedi-216M-A98M · Q8_0 (220 MB, Compact Legacy)",
+    file: "DeepKedi-216M-A98M-Instruct-Q8_0.gguf",
+    mb: 220, ctx: 2048, active: "97.6M / 215.6M",
+    card: "<b>Compact 7.3B-token 8-bit core.</b> 16-layer MLA + DeepSeekMoE (8 routed top-2 + 1 shared, <code>0/128</code> dead). Faster decode on older CPUs · <code>SciQ 57.6%</code> · <code>ARC-Easy 40.7%</code>."
   },
   {
     id: "216m-q4_0",
-    name: "🚀 DeepKedi-216M-A98M · Q4_0 (117 MB, Fast Load)",
+    repo: REPO_216M, rev: REV_216M,
+    name: "🪶 DeepKedi-216M-A98M · Q4_0 (117 MB, Ultra-Light)",
     file: "DeepKedi-216M-A98M-Instruct-Q4_0.gguf",
     mb: 117, ctx: 2048, active: "97.6M / 215.6M",
-    card: "<b>Ultra-light 4-bit core.</b> Fastest initial browser download (~117 MB) for quick mobile/laptop testing. Slightly noisier than Q8_0 on delicate syntax."
-  },
-  {
-    id: "216m-f16",
-    name: "💎 DeepKedi-216M-A98M · F16 (413 MB, Full Half-Precision)",
-    file: "DeepKedi-216M-A98M-Instruct-F16.gguf",
-    mb: 413, ctx: 2048, active: "97.6M / 215.6M",
-    card: "<b>Unquantized F16 reference core.</b> Exact half-precision weights exported straight from the final GRPO checkpoint."
+    card: "<b>Ultra-light 117 MB mobile core.</b> Fastest possible browser download for instant testing on low-bandwidth connections."
   }
 ];
 
@@ -626,7 +641,7 @@ async function ensureModel() {
     setProgress(0, `Fetching ${m.file} (~${m.mb} MB first time; cached thereafter)…`);
     if (wllama) { await wllama.exit(); wllama = null; loadedId = null; }
     const w = new Wllama(WASM);
-    const url = `https://huggingface.co/${HF_REPO}/resolve/${HF_REV}/${m.file}`;
+    const url = `https://huggingface.co/${m.repo}/resolve/${m.rev}/${m.file}`;
     await w.loadModelFromUrl(url, {
       n_ctx: m.ctx,
       n_gpu_layers: 0,

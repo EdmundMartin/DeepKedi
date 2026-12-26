@@ -45,6 +45,7 @@ class DeepSeekMoE(nn.Module):
         self.aux_load_balance_coef = moe_cfg.aux_load_balance_coef
         self.step_conditioned_routing = moe_cfg.step_conditioned_routing
         self.capacity_factor = capacity_factor
+        self.exact_dispatch_in_train = False
 
         active_slots = max(self.num_shared_experts + self.top_k, 1)
         exp_inter = moe_cfg.expert_intermediate_size or max(
@@ -195,7 +196,7 @@ class DeepSeekMoE(nn.Module):
         topk_weights = topk_weights / (topk_weights.sum(dim=-1, keepdim=True) + 1e-8)
 
         # Track expert utilization & update aux-free bias without CPU-GPU sync or graph breaks
-        if self.training and self.use_aux_free_balancing:
+        if self.training and self.use_aux_free_balancing and not self.exact_dispatch_in_train:
             with torch.no_grad():
                 counts = F.one_hot(topk_idx.reshape(-1), num_classes=self.num_routed_experts).float().sum(dim=0)
                 avg_count = counts.mean().clamp(min=1e-6)
@@ -222,8 +223,8 @@ class DeepSeekMoE(nn.Module):
         # - training: zero-graph-break capacity-padded batched bmm (torch.compile friendly)
         # - eval decode (N <= 2): exact sparse weight gather (reads only top_k experts)
         # - eval prefill / batch (N > 2): exact per-expert loop (zero drop, zero weight copy)
-        if not self.training:
-            if n_tokens <= 2:
+        if (not self.training) or self.exact_dispatch_in_train:
+            if n_tokens <= 2 and not self.training:
                 routed_out = self._routed_decode_small(x_flat, topk_idx, topk_weights)
             else:
                 routed_out = self._routed_eval_exact(x_flat, topk_idx, topk_weights)

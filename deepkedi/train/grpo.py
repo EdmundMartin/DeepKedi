@@ -134,6 +134,11 @@ class GRPOTrainer:
         self.tokenizer = tokenizer
         self.reward_fn = reward_fn
 
+        # Use exact dropless MoE dispatch + frozen expert_bias during RL so train & ref logprobs match exactly!
+        for mod in self.model.modules():
+            if hasattr(mod, "exact_dispatch_in_train"):
+                mod.exact_dispatch_in_train = True
+
         # Frozen reference policy for KL regularization (bf16 cuts VRAM & speeds up KL pass)
         self.ref_model = copy.deepcopy(self.model).to(self.device)
         if cfg.dtype == "bf16" and self.device.type == "cuda":
@@ -159,6 +164,12 @@ class GRPOTrainer:
         t0 = time.perf_counter()
 
         for step in range(1, self.cfg.steps + 1):
+            # Gentle cosine LR decay down to 10% of initial RL lr
+            prog = (step - 1) / max(self.cfg.steps - 1, 1)
+            import math as _math
+            cur_lr = self.cfg.lr * (0.1 + 0.9 * 0.5 * (1.0 + _math.cos(_math.pi * prog)))
+            for g in self.optimizer.param_groups:
+                g["lr"] = cur_lr
             self.optimizer.zero_grad(set_to_none=True)
             step_rewards: list[float] = []
             step_format_rates: list[float] = []
@@ -208,8 +219,8 @@ class GRPOTrainer:
                     raw_text = self.tokenizer.decode(comp_ids[g_idx].tolist(), skip_special_tokens=False)
                     r_dict = self.reward_fn(raw_text, item, self.tokenizer)
                     rewards.append(r_dict["total"])
-                    step_format_rates.append(1.0 if r_dict["format"] > 0 else 0.0)
-                    step_ans_rates.append(1.0 if r_dict["answer"] > 0 else 0.0)
+                    step_format_rates.append(1.0 if r_dict.get("format", 0.0) > 0 else 0.0)
+                    step_ans_rates.append(1.0 if r_dict.get("answer", r_dict.get("task", 0.0)) >= 0.30 else 0.0)
 
                 r_tensor = torch.tensor(rewards, dtype=torch.float32, device=self.device)
                 step_rewards.extend(rewards)
@@ -268,6 +279,8 @@ class GRPOTrainer:
                     f"kl={rec['mean_kl']:.4f} | {el_m:.1f}m",
                     flush=True,
                 )
+            if step % 25 == 0 and step < self.cfg.steps:
+                save_checkpoint(self.model, out_dir / "latest", extra_meta={"grpo_step": step})
 
         wall_s = time.perf_counter() - t0
         ckpt = save_checkpoint(self.model, out_dir / "checkpoint_grpo")
