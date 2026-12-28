@@ -134,7 +134,14 @@ run, repo = os.environ["DK_RUN"], os.environ["DK_RUNS_REPO"]
 try:
     d = snapshot_download(
         repo,
-        allow_patterns=[f"{run}/latest/*", f"{run}/metrics_*.jsonl", f"{run}/{run}.out"],
+        allow_patterns=[
+            f"{run}/latest/*",
+            f"{run}/checkpoint_latest/*",
+            f"{run}/checkpoint_best/*",
+            f"{run}/tokenizer/*",
+            f"{run}/metrics_*.jsonl",
+            f"{run}/{run}.out",
+        ],
         ignore_patterns=["*.tmp"],
         local_dir="/workspace/synced",
     )

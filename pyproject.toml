@@ -16,6 +16,7 @@ dependencies = [
     "huggingface_hub>=0.25",
     "gguf>=0.14",
     "numpy>=1.26",
+    "pillow>=10.0",
     "pyyaml>=6.0",
     "tqdm>=4.66",
     "rich>=13.0",
