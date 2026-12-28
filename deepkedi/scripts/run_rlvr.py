@@ -23,7 +23,7 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
-from deepkedi.data.datasets import PackedSFTDataset
+from deepkedi.data.datasets import PackedSFTDataset, collate_sft_batch
 from deepkedi.data.grpo_tasks import EXTENDED_TOOLS
 from deepkedi.data.rlvr_tasks import (
     DOMAIN_WEIGHTS,
@@ -186,8 +186,14 @@ def run_rft_refresh(
         print("[RFT] Too few harvested traces (<50); passing checkpoint through unchanged.", flush=True)
         return checkpoint_dir
 
-    ds = PackedSFTDataset(rft_examples, tokenizer, seq_len=seq_len)
-    loader = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=True)
+    ds = PackedSFTDataset(rft_examples, tokenizer, pack_length=seq_len)
+    loader = DataLoader(
+        ds,
+        batch_size=batch_size,
+        shuffle=True,
+        drop_last=True,
+        collate_fn=lambda b: collate_sft_batch(b, pad_id=tokenizer.pad_id),
+    )
     model = load_checkpoint(checkpoint_dir, device=device)
     model.grad_checkpointing = grad_checkpointing
     model.train()
@@ -207,12 +213,12 @@ def run_rft_refresh(
         acc_loss = 0.0
         for _ in range(grad_accum):
             try:
-                batch = next(it)
+                x, y = next(it)
             except StopIteration:
                 it = iter(loader)
-                batch = next(it)
-            x = batch["input_ids"].to(device)
-            y = batch["labels"].to(device)
+                x, y = next(it)
+            x = x.to(device)
+            y = y.to(device)
             with get_autocast_ctx(dtype_name, device):
                 out = model(x, labels=y)
                 loss = out.loss / grad_accum
@@ -251,6 +257,8 @@ def main() -> None:
     parser.add_argument("--r1-steps", type=int, default=1000)
     parser.add_argument("--r2-steps", type=int, default=1400)
     parser.add_argument("--rft-steps", type=int, default=150)
+    parser.add_argument("--rft-batch-size", type=int, default=1)
+    parser.add_argument("--rft-grad-accum", type=int, default=16)
     parser.add_argument("--r3-steps", type=int, default=900)
     parser.add_argument("--r1-wall-min", type=float, default=225.0)
     parser.add_argument("--r2-wall-min", type=float, default=350.0)
@@ -268,7 +276,7 @@ def main() -> None:
     sync_cb = make_hf_sync_callback(args.hf_sync_repo, args.hf_sync_subdir)
 
     replay_p = Path(args.replay_json) if args.replay_json else None
-    replay_texts = load_replay_texts(replay_p, n_max=1500, seed=args.seed)
+    replay_texts = load_replay_texts(replay_p, n_max=2400, seed=args.seed)
     replay_blocks = build_replay_blocks(replay_texts, tok, seq_len=1024)
     print(f"[RLVR] Loaded {len(replay_texts)} replay docs -> {len(replay_blocks)} packed 1024-tok anchor blocks", flush=True)
 
@@ -418,11 +426,33 @@ def main() -> None:
                 replay_texts,
                 out_root / "phase2_5_rft",
                 steps=args.rft_steps,
+                batch_size=args.rft_batch_size,
+                grad_accum=args.rft_grad_accum,
                 dtype_name=args.dtype,
                 seed=args.seed + 200,
             )
             if sync_cb is not None:
                 sync_cb(cur_ckpt, args.rft_steps, 0)
+            if args.phase == "rft":
+                from concurrent.futures import ProcessPoolExecutor
+                from deepkedi.train.rlvr import evaluate_rlvr_suite
+                print("\n=== Post-RFT 10-Domain RLVR Held-Out Eval (100 prompts) ===", flush=True)
+                ev_model = load_checkpoint(cur_ckpt, device=device)
+                with ProcessPoolExecutor(max_workers=min(args.verify_workers, 4)) as ex:
+                    rft_ev = evaluate_rlvr_suite(
+                        ev_model, tok, eval_suite, device,
+                        dtype_name=args.dtype, max_new_tokens=256, batch_size=10, executor=ex,
+                    )
+                print(
+                    f"[RFT Eval] reward={rft_ev['mean_reward']:.3f} | task={rft_ev['task_score']:.1%} | "
+                    f"fmt={rft_ev['format_valid_rate']:.1%} | stop={rft_ev['stopped_rate']:.1%} | "
+                    f"{rft_ev['per_domain_reward']}",
+                    flush=True,
+                )
+                (out_root / "phase2_5_rft" / "rft_rlvr_eval.json").write_text(
+                    json.dumps(rft_ev, indent=2), encoding="utf-8"
+                )
+                del ev_model
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
