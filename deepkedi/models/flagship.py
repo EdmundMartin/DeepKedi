@@ -31,7 +31,7 @@ RUNPOD_GPUS: dict[str, RunPodGPU] = {
 def build_flagship_config(
     preset: str = "deepkedi-216m-a98m-mla-moe",
     vocab_size: int = 32768,
-    max_seq_len: int = 2048,
+    max_seq_len: int | None = None,
 ) -> ModelConfig:
     """Build a RunPod $20 flagship DeepKedi-v1 ModelConfig.
 
@@ -42,8 +42,12 @@ def build_flagship_config(
       - ``deepkedi-404m-a149m-mla-moe`` (Chinchilla-Optimal Largest Non-Undertrained):
         ~404M total / ~149M active, MLA + 10 routed (top-2) + 1 shared expert, trains
         on ~8.1B tokens on H100 SXM (~20x total / ~54x active).
-      - ``deepkedi-1b-a215m-mla-moe`` (Multi-Run Scale-Up Target):
-        ~976M total / ~212M active, MLA + 20 routed (top-2) + 1 shared expert.
+      - ``deepkedi-1b-a215m-mla-moe`` (Ultra-Sparse 1B Knowledge Target):
+        ~976M total / ~212M active, 18L MLA + 20 routed (top-2) + 1 shared expert.
+      - ``deepkedi-1b-a327m-mla-moe`` (Reasoning-Optimized 1B Flagship):
+        1,002.1M total / 327.3M active (293.8M active non-emb), 24L (2 dense + 22 MoE)
+        MLA + 16 routed (top-3, 560 combos/layer, 18.75% tok/expert) + 1 shared expert,
+        native 4,096 default context (YaRN-ready to 16K/32K).
       - ``deepkedi-1b-a240m-flash``: ~1.00B total / ~238M active, Hybrid GLA/GQA (4.5x
         smaller KV cache) + 20 routed top-2 + 1 shared expert.
       - ``deepkedi-1b-a210m-gqa-moe``: ~973M total / ~209M active, GQA + Fine-Grained MoE.
@@ -51,6 +55,10 @@ def build_flagship_config(
         parameter-efficient reasoning specialist with test-time loop scaling.
       - ``deepkedi-300m-dense``: ~282M Chinchilla-optimal dense baseline.
     """
+    seq_len = int(max_seq_len) if max_seq_len is not None else (
+        4096 if preset == "deepkedi-1b-a327m-mla-moe" else 2048
+    )
+
     if preset == "deepkedi-216m-a98m-mla-moe":
         return ModelConfig(
             name=preset,
@@ -59,7 +67,7 @@ def build_flagship_config(
             d_model=640,
             n_layers=16,
             intermediate_size=1920,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -96,7 +104,7 @@ def build_flagship_config(
             d_model=768,
             n_layers=18,
             intermediate_size=2304,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -147,7 +155,7 @@ def build_flagship_config(
             d_model=1024,
             n_layers=18,
             intermediate_size=2816,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -164,6 +172,43 @@ def build_flagship_config(
             moe=moe_20,
         )
 
+    if preset == "deepkedi-1b-a327m-mla-moe":
+        return ModelConfig(
+            name=preset,
+            arch_family="mla_moe",
+            vocab_size=vocab_size,
+            d_model=1024,
+            n_layers=24,
+            intermediate_size=3072,
+            max_seq_len=seq_len,
+            tie_word_embeddings=True,
+            ffn_type="moe",
+            attention=AttentionConfig(
+                attn_type="mla",
+                n_heads=16,
+                n_kv_heads=16,
+                head_dim=64,
+                kv_lora_rank=256,
+                q_lora_rank=0,
+                rope_head_dim=32,
+                v_head_dim=64,
+                rope_theta=100000.0,
+            ),
+            moe=MoEConfig(
+                num_routed_experts=16,
+                num_shared_experts=1,
+                top_k=3,
+                first_k_dense_replace=2,
+                expert_intermediate_size=768,
+                shared_intermediate_size=768,
+                use_aux_free_balancing=True,
+                bias_update_speed=1e-3,
+                router_z_loss_coef=1e-3,
+                aux_load_balance_coef=1e-4,
+                step_conditioned_routing=True,
+            ),
+        )
+
     if preset == "deepkedi-1b-a240m-flash":
         return ModelConfig(
             name=preset,
@@ -172,7 +217,7 @@ def build_flagship_config(
             d_model=1024,
             n_layers=18,
             intermediate_size=2816,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -196,7 +241,7 @@ def build_flagship_config(
             d_model=1024,
             n_layers=18,
             intermediate_size=2816,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -218,7 +263,7 @@ def build_flagship_config(
             d_model=1024,
             n_layers=18,
             intermediate_size=2816,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="moe",
             attention=AttentionConfig(
@@ -252,7 +297,7 @@ def build_flagship_config(
             d_model=1024,
             n_layers=22,
             intermediate_size=2816,
-            max_seq_len=max_seq_len,
+            max_seq_len=seq_len,
             tie_word_embeddings=True,
             ffn_type="swiglu",
             attention=AttentionConfig(
@@ -272,6 +317,7 @@ FLAGSHIP_PRESETS: list[str] = [
     "deepkedi-216m-a98m-mla-moe",
     "deepkedi-404m-a149m-mla-moe",
     "deepkedi-1b-a215m-mla-moe",
+    "deepkedi-1b-a327m-mla-moe",
     "deepkedi-1b-a240m-flash",
     "deepkedi-1b-a210m-gqa-moe",
     "deepkedi-500m-loop-mla-moe",
