@@ -45,7 +45,20 @@ if [ -z "${TOK_ARG}" ] && [ -d "${OUT_DIR}/tokenizer" ]; then
   TOK_ARG="--tokenizer-dir ${OUT_DIR}/tokenizer"
 fi
 
-# Step 1: Prepare 4-pillar mix + SigLIP-2 So400m offline memmap cache on-pod (resumable)
+# Step 1: Unpack pre-tarred dataset from DK_DATA_REPO (if present) OR build on-pod
+if [ -f "${DATA_DIR}/manifests.tar" ] && [ ! -f "${DATA_DIR}/train_manifest.jsonl" ]; then
+  log "unpacking pre-tarred 4-pillar dataset at ${DATA_DIR} in parallel..."
+  tar -xf "${DATA_DIR}/manifests.tar" -C "${DATA_DIR}"
+  rm -f "${DATA_DIR}/manifests.tar"
+fi
+if [ -d "${DATA_DIR}/image_tars" ]; then
+  log "extracting image tarballs in parallel (8 cores)..."
+  find "${DATA_DIR}/image_tars" -maxdepth 1 -name '*.tar' -print0 \
+    | xargs -0 -n 1 -P 8 -I{} sh -c 'tar -xf "$1" -C "$2" && rm -f "$1"' _ {} "${DATA_DIR}"
+  rmdir "${DATA_DIR}/image_tars" 2>/dev/null || true
+  log "unpack complete!"
+fi
+
 if [ ! -f "${DATA_DIR}/teacher_cache/meta.json" ] || [ ! -f "${DATA_DIR}/train_manifest.jsonl" ]; then
   log "preparing ${PRESET_MIX} + teacher cache (${TEACHER_MODEL}, bs=${TEACHER_BS}) -> ${DATA_DIR}"
   python3 -u -m deepkedi.scripts.prepare_embed_datamix \

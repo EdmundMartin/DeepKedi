@@ -330,6 +330,7 @@ def main() -> None:
         shuffle=True,
         drop_last=len(train_ds) >= args.micro_batch_size,
         num_workers=args.num_workers,
+        persistent_workers=(args.num_workers > 0),
         collate_fn=collator,
         pin_memory=(device.type == "cuda"),
     )
