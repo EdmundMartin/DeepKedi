@@ -68,8 +68,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-text-len", type=int, default=None, help="Override max caption token length")
     p.add_argument("--disable-mrl", action="store_true", help="Disable Matryoshka multi-dim supervision")
 
-    # Tokenizer & optional read-only LLM warm-start
+    # Tokenizer & optional read-only warm-start / Phase 1.5 high-res adaptation
     p.add_argument("--tokenizer-dir", type=str, default=None, help="Tokenizer dir or HF name (defaults to DeepKedi 32K)")
+    p.add_argument(
+        "--init-from",
+        type=str,
+        default=None,
+        help="Optional pretrained DeepKediDualEncoder checkpoint dir, .safetensors file, or HF repo ID "
+        "(e.g. edededdy/DeepKedi-Embed-Base-161M) for Phase 1.5 high-res adaptation with fresh optimizer/schedule",
+    )
     p.add_argument(
         "--init-text-emb-from",
         type=str,
@@ -170,7 +177,27 @@ def main() -> None:
     )
     model = DeepKediDualEncoder(cfg)
 
-    if args.init_text_emb_from:
+    if args.init_from:
+        from safetensors.torch import load_file as load_safetensors
+
+        init_path = Path(args.init_from)
+        if init_path.is_dir():
+            sf_path = init_path / "model.safetensors"
+        elif init_path.is_file():
+            sf_path = init_path
+        else:
+            from huggingface_hub import hf_hub_download
+
+            sf_path = Path(hf_hub_download(repo_id=args.init_from, filename="model.safetensors"))
+        state = load_safetensors(str(sf_path))
+        model.load_state_dict(state, strict=True)
+        print(
+            f"[DeepKedi Embed] Initialized weights from --init-from {args.init_from} "
+            f"(image_size={cfg.vision.image_size}, logit_scale={model.logit_scale.exp().item():.2f}, "
+            f"logit_bias={model.logit_bias.item():.2f}, fresh optimizer/schedule)",
+            flush=True,
+        )
+    elif args.init_text_emb_from:
         ws_info = warmstart_text_embeddings_from_llm(model, args.init_text_emb_from)
         print(f"[DeepKedi Embed] Warm-started text embeddings: {ws_info}", flush=True)
 
@@ -363,6 +390,7 @@ def main() -> None:
         optimizer=args.optimizer,
         learning_rate=args.lr,
         muon_lr=args.muon_lr,
+        auto_init_logit_bias=not bool(args.init_from),
         weight_decay=args.weight_decay,
         lr_schedule=args.lr_schedule,
         warmup_steps=args.warmup_steps,

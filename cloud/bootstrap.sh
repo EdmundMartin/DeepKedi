@@ -68,7 +68,14 @@ from huggingface_hub import snapshot_download
 init_run, repo = os.environ["DK_INIT_RUN"], os.environ["DK_RUNS_REPO"]
 snapshot_download(
     repo,
-    allow_patterns=[f"{init_run}/checkpoint_*_final/*", f"{init_run}/latest/*", f"{init_run}/tokenizer/*", f"{init_run}/*.json"],
+    allow_patterns=[
+        f"{init_run}/checkpoint_*_final/*",
+        f"{init_run}/checkpoint_best/*",
+        f"{init_run}/checkpoint_final/*",
+        f"{init_run}/latest/*",
+        f"{init_run}/tokenizer/*",
+        f"{init_run}/*.json",
+    ],
     local_dir="/workspace/init_synced",
 )
 EOF

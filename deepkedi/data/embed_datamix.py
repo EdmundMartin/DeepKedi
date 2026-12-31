@@ -225,6 +225,241 @@ QUICK_20K_SOURCES: list[EmbedSourceSpec] = _scale_sources(
     scale=0.05,
 )
 
+# Phase 1.5 High-Resolution (512x512) Adaptation Mix (~99K unique -> ~108.6K effective):
+# Heavily skewed toward native high-res OCR, documents, charts, diagrams (~45.5%),
+# high-res spatial photos like DOCCI 1536x2048 (~31.5%), and clean general photos (~23%).
+HIGHRES_100K_SOURCES: list[EmbedSourceSpec] = [
+    # Pillar 4 (Priority): OCR, Documents, Charts & Diagrams (~45.5% = 49,400)
+    EmbedSourceSpec(
+        name="docvqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="docvqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=9_000,
+    ),
+    EmbedSourceSpec(
+        name="chartqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="chartqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=15_000,
+    ),
+    EmbedSourceSpec(
+        name="textcaps_train",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="textcaps",
+        split="train",
+        adapter="cauldron_caption",
+        target_samples=15_000,
+        skip_samples=0,
+    ),
+    EmbedSourceSpec(
+        name="ocrvqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="ocrvqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=8_000,
+    ),
+    EmbedSourceSpec(
+        name="ai2d",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="ai2d",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=2_400,
+    ),
+    # Pillar 3: High-Res Spatial & Compositional (~31.5% = 34,200 effective)
+    EmbedSourceSpec(
+        name="docci_train",
+        domain="spatial_comp",
+        hf_repo="AKCIT/docci",
+        hf_config=None,
+        split="train",
+        adapter="docci_text",
+        target_samples=9_600,
+        upsample=2,  # 19,200 effective rows, stored once
+    ),
+    EmbedSourceSpec(
+        name="localized_narratives_spatial",
+        domain="spatial_comp",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="localized_narratives",
+        split="train",
+        adapter="cauldron_caption",
+        target_samples=15_000,
+        skip_samples=30_000,
+    ),
+    # Pillars 1 & 2: Clean Photography & Dense Captions (~23.0% = 25,000)
+    EmbedSourceSpec(
+        name="coco_caption",
+        domain="human_photo",
+        hf_repo="lmms-lab/COCO-Caption",
+        hf_config=None,
+        split="val",
+        adapter="coco_answer",
+        target_samples=12_000,
+    ),
+    EmbedSourceSpec(
+        name="flickr30k",
+        domain="human_photo",
+        hf_repo="lmms-lab/flickr30k",
+        hf_config=None,
+        split="test",
+        adapter="flickr_caption",
+        target_samples=8_000,
+    ),
+    EmbedSourceSpec(
+        name="llava_recap_558k",
+        domain="dense_web",
+        hf_repo="lmms-lab/LLaVA-ReCap-558K",
+        hf_config=None,
+        split="train",
+        adapter="llava_recap",
+        target_samples=5_000,
+    ),
+]
+
+# Stage A Scale-Up Mix (~950K unique -> ~959.6K effective; >90% brand-new unseen images!):
+# Continues from DeepKedi-Embed-Base-161M (400K) using skip_samples past every prior slice,
+# pairing 861K fresh open-vocab web/recap/narrative/OCR images with ~98K high-signal replay
+# anchors (DOCCI, COCO, Flickr30k, DocVQA, ChartQA, TextCaps) to prevent forgetting.
+SCALE_1M_SOURCES: list[EmbedSourceSpec] = [
+    # Pillar 1: Fresh Dense Recaptions & Open-Vocab Web (~73.0% = 700,000 — 100% fresh!)
+    EmbedSourceSpec(
+        name="cc3m_wds_scale",
+        domain="dense_web",
+        hf_repo="pixparse/cc3m-wds",
+        hf_config=None,
+        split="train",
+        adapter="wds_jpg_txt",
+        target_samples=380_000,
+        skip_samples=50_000,
+    ),
+    EmbedSourceSpec(
+        name="llava_recap_scale",
+        domain="dense_web",
+        hf_repo="lmms-lab/LLaVA-ReCap-558K",
+        hf_config=None,
+        split="train",
+        adapter="llava_recap",
+        target_samples=320_000,
+        skip_samples=130_000,
+    ),
+    # Pillar 3: Fresh Spatial Narratives + DOCCI Replay (~12.4% = 119,200 effective)
+    EmbedSourceSpec(
+        name="localized_narratives_scale",
+        domain="spatial_comp",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="localized_narratives",
+        split="train",
+        adapter="cauldron_caption",
+        target_samples=100_000,
+        skip_samples=70_800,
+    ),
+    EmbedSourceSpec(
+        name="docci_train",
+        domain="spatial_comp",
+        hf_repo="AKCIT/docci",
+        hf_config=None,
+        split="train",
+        adapter="docci_text",
+        target_samples=9_600,
+        upsample=2,
+    ),
+    # Pillar 2: Human Multi-Caption Photography Replay (~4.7% = 45,000)
+    EmbedSourceSpec(
+        name="coco_caption",
+        domain="human_photo",
+        hf_repo="lmms-lab/COCO-Caption",
+        hf_config=None,
+        split="val",
+        adapter="coco_answer",
+        target_samples=25_000,
+    ),
+    EmbedSourceSpec(
+        name="flickr30k",
+        domain="human_photo",
+        hf_repo="lmms-lab/flickr30k",
+        hf_config=None,
+        split="test",
+        adapter="flickr_caption",
+        target_samples=20_000,
+    ),
+    # Pillar 4: Fresh Scene-Text/Chart QA + OCR Replay (~9.9% = 95,400)
+    EmbedSourceSpec(
+        name="textvqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="textvqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=20_000,
+    ),
+    EmbedSourceSpec(
+        name="st_vqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="st_vqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=16_000,
+    ),
+    EmbedSourceSpec(
+        name="plotqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="plotqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=15_000,
+    ),
+    EmbedSourceSpec(
+        name="dvqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="dvqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=10_000,
+    ),
+    EmbedSourceSpec(
+        name="textcaps_train",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="textcaps",
+        split="train",
+        adapter="cauldron_caption",
+        target_samples=15_000,
+        skip_samples=0,
+    ),
+    EmbedSourceSpec(
+        name="chartqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="chartqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=10_400,
+    ),
+    EmbedSourceSpec(
+        name="docvqa",
+        domain="ocr_doc",
+        hf_repo="HuggingFaceM4/the_cauldron",
+        hf_config="docvqa",
+        split="train",
+        adapter="cauldron_qa",
+        target_samples=9_000,
+    ),
+]
+
 VAL_4PILLAR_SOURCES: list[EmbedSourceSpec] = [
     EmbedSourceSpec(
         name="val_coco2017",
@@ -260,6 +495,8 @@ EMBED_MIX_PRESETS: dict[str, list[EmbedSourceSpec]] = {
     "quick_20k": QUICK_20K_SOURCES,
     "milestone1_100k": MILESTONE1_100K_SOURCES,
     "milestone2_400k": MILESTONE2_400K_SOURCES,
+    "highres_100k": HIGHRES_100K_SOURCES,
+    "scale_1m": SCALE_1M_SOURCES,
 }
 
 
@@ -279,6 +516,9 @@ _BOILERPLATE_LINES_RE = re.compile(
     r"provide a short answer\.?|"
     r"be concise\.?|"
     r"keep it brief\.?|"
+    r"ensure brevity in your (?:answer|response)\.?|"
+    r"write a very short (?:answer|response)\.?|"
+    r"give a very brief (?:answer|response)\.?|"
     r"answer with the option's letter from the given choices directly\.?|"
     r"answer with the letter\.?"
     r")\s*$"
@@ -441,9 +681,11 @@ def _cache_single_source(
     image_max_side: int = 384,
     jpeg_quality: int = 90,
     files_per_shard: int = 1000,
+    storage_format: Literal["jpeg", "pack"] = "jpeg",
+    pack_shard_mb: int = 512,
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
-    """Stream one HF source into NTFS-sharded JPEGs + resumable JSONL."""
+    """Stream one HF source into either NTFS-sharded JPEGs or indexed binary ``.bin`` packs."""
     import datasets as hf_datasets
     from datasets import load_dataset
 
@@ -481,7 +723,7 @@ def _cache_single_source(
         print(
             f"  [Streaming] {spec.name:30s} ({spec.domain:12s}) | repo={spec.hf_repo}"
             f"{'/' + spec.hf_config if spec.hf_config else ''} [{spec.split}] | "
-            f"have {already:,} / target {spec.target_samples:,}",
+            f"have {already:,} / target {spec.target_samples:,} ({storage_format}, max={image_max_side}px)",
             flush=True,
         )
 
@@ -501,53 +743,118 @@ def _cache_single_source(
     records = list(existing)
     written_since_log = 0
 
-    with jsonl_path.open("a", encoding="utf-8") as fout:
-        for row in ds:
-            if len(records) >= spec.target_samples:
-                break
+    # Prepare resumable binary pack handle if storage_format == "pack"
+    pack_fh: Any = None
+    pack_shard_idx = 0
+    pack_rel = ""
+    pack_offset = 0
+    pack_max_bytes = max(32, int(pack_shard_mb)) * 1024 * 1024
+
+    def _open_pack_shard(shard_idx: int, resume_offset: int | None = None) -> None:
+        nonlocal pack_fh, pack_shard_idx, pack_rel, pack_offset
+        if pack_fh is not None:
+            pack_fh.flush()
+            pack_fh.close()
+        pack_shard_idx = shard_idx
+        pack_rel = f"packs/{spec.name}_{shard_idx:03d}.bin"
+        pack_abs = output_dir / pack_rel
+        pack_abs.parent.mkdir(parents=True, exist_ok=True)
+        if resume_offset is not None and pack_abs.exists():
+            pack_fh = pack_abs.open("r+b")
+            pack_fh.seek(resume_offset)
+            pack_fh.truncate(resume_offset)
+            pack_offset = resume_offset
+        else:
+            pack_fh = pack_abs.open("wb")
+            pack_offset = 0
+
+    if storage_format == "pack":
+        if existing and isinstance(existing[-1].get("pack"), list):
+            last_rel, last_off, last_len = existing[-1]["pack"]
+            # Infer shard index from packs/<name>_<idx>.bin
+            stem = Path(str(last_rel)).stem
             try:
-                raw_img, caps = extract_image_and_captions(row, spec.adapter)
-                if raw_img is None or not caps:
-                    continue
-                im = _decode_to_pil(raw_img)
-                if im.width < 16 or im.height < 16:
-                    continue
-                if max(im.size) > image_max_side:
-                    im.thumbnail((image_max_side, image_max_side), PILImage.Resampling.BICUBIC)
+                last_idx = int(stem.rsplit("_", 1)[-1])
+            except ValueError:
+                last_idx = 0
+            _open_pack_shard(last_idx, resume_offset=int(last_off) + int(last_len))
+        else:
+            _open_pack_shard(0)
 
-                idx = len(records)
-                shard_id = idx // files_per_shard
-                rel_path = f"images/{spec.name}/{shard_id:04d}/{idx:07d}.jpg"
-                abs_path = output_dir / rel_path
-                abs_path.parent.mkdir(parents=True, exist_ok=True)
-                im.save(abs_path, format="JPEG", quality=jpeg_quality)
+    try:
+        with jsonl_path.open("a", encoding="utf-8") as fout:
+            for row in ds:
+                if len(records) >= spec.target_samples:
+                    break
+                try:
+                    raw_img, caps = extract_image_and_captions(row, spec.adapter)
+                    if raw_img is None or not caps:
+                        continue
+                    im = _decode_to_pil(raw_img)
+                    if im.width < 16 or im.height < 16:
+                        continue
+                    if max(im.size) > image_max_side:
+                        im.thumbnail((image_max_side, image_max_side), PILImage.Resampling.BICUBIC)
 
-                rec = {
-                    "image": rel_path,
-                    "caption": caps[0],
-                    "captions": caps,
-                    "domain": spec.domain,
-                    "source": spec.name,
-                }
-                fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                records.append(rec)
-                written_since_log += 1
+                    if storage_format == "pack":
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=jpeg_quality)
+                        jpeg_bytes = buf.getvalue()
+                        if pack_offset > 0 and (pack_offset + len(jpeg_bytes)) > pack_max_bytes:
+                            _open_pack_shard(pack_shard_idx + 1)
+                        off = pack_offset
+                        pack_fh.write(jpeg_bytes)
+                        pack_offset += len(jpeg_bytes)
+                        rec: dict[str, Any] = {
+                            "pack": [pack_rel, off, len(jpeg_bytes)],
+                            "caption": caps[0],
+                            "captions": caps,
+                            "domain": spec.domain,
+                            "source": spec.name,
+                        }
+                    else:
+                        idx = len(records)
+                        shard_id = idx // files_per_shard
+                        rel_path = f"images/{spec.name}/{shard_id:04d}/{idx:07d}.jpg"
+                        abs_path = output_dir / rel_path
+                        abs_path.parent.mkdir(parents=True, exist_ok=True)
+                        im.save(abs_path, format="JPEG", quality=jpeg_quality)
+                        rec = {
+                            "image": rel_path,
+                            "caption": caps[0],
+                            "captions": caps,
+                            "domain": spec.domain,
+                            "source": spec.name,
+                        }
 
-                if written_since_log >= 1000:
+                    fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    records.append(rec)
+                    written_since_log += 1
+
+                    if written_since_log >= 1000:
+                        if pack_fh is not None:
+                            pack_fh.flush()
+                        fout.flush()
+                        written_since_log = 0
+                        if verbose:
+                            print(
+                                f"    -> {spec.name}: {len(records):,}/{spec.target_samples:,}",
+                                flush=True,
+                            )
+                except KeyboardInterrupt:
+                    if pack_fh is not None:
+                        pack_fh.flush()
                     fout.flush()
-                    written_since_log = 0
-                    if verbose:
-                        print(
-                            f"    -> {spec.name}: {len(records):,}/{spec.target_samples:,}",
-                            flush=True,
-                        )
-            except KeyboardInterrupt:
-                fout.flush()
-                raise
-            except Exception:
-                continue
+                    raise
+                except Exception:
+                    continue
 
-        fout.flush()
+            if pack_fh is not None:
+                pack_fh.flush()
+            fout.flush()
+    finally:
+        if pack_fh is not None:
+            pack_fh.close()
 
     done_flag.write_text(f"{len(records)}\n", encoding="utf-8")
     if verbose:
@@ -570,11 +877,14 @@ def summarize_embed_mix(preset: str = "milestone2_400k") -> dict[str, Any]:
         domain_eff[s.domain] = domain_eff.get(s.domain, 0) + s.target_samples * s.upsample
     total_unique = sum(domain_unique.values())
     total_eff = sum(domain_eff.values())
+    kb_per_img = 75.0 if preset == "highres_100k" else 30.0
     return {
         "preset": preset,
         "total_unique_images": total_unique,
         "total_effective_train_rows": total_eff,
-        "est_jpeg_gb": round((total_unique * 30.0) / (1024.0 * 1024.0), 2),
+        "default_image_max_side": 1024 if preset == "highres_100k" else 384,
+        "default_storage_format": "pack" if preset in {"highres_100k", "scale_1m"} else "jpeg",
+        "est_image_gb": round((total_unique * kb_per_img) / (1024.0 * 1024.0), 2),
         "est_siglip2_cache_gb": round((total_unique * 1152 * 2 * 2) / (1024.0 ** 3), 2),
         "domain_effective_mix": {
             k: {"rows": v, "pct": round(100.0 * v / max(total_eff, 1), 1)}
@@ -592,13 +902,16 @@ def build_4pillar_embed_datamix(
     val_sources: list[EmbedSourceSpec] | None = None,
     image_max_side: int = 384,
     jpeg_quality: int = 90,
+    storage_format: Literal["jpeg", "pack"] = "jpeg",
+    pack_shard_mb: int = 512,
     seed: int = 42,
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Build the 4-pillar multimodal local cache (train + unique + multi-domain val).
 
     Outputs under ``output_dir``:
-      - ``images/<source>/<shard>/<idx>.jpg``: Sharded RGB JPEGs (<= 1,000/dir)
+      - ``packs/<source>_000.bin`` (when ``storage_format="pack"``, zero loose files!)
+        OR ``images/<source>/<shard>/<idx>.jpg`` (when ``storage_format="jpeg"``)
       - ``unique_train_manifest.jsonl``: 1 row per unique image (indexed by ``cache_idx``)
         used for 1-pass offline SigLIP-2 teacher caching
       - ``train_manifest.jsonl``: Shuffled training manifest (applying source ``upsample``,
@@ -613,7 +926,10 @@ def build_4pillar_embed_datamix(
     val_specs = val_sources if val_sources is not None else VAL_4PILLAR_SOURCES
 
     if verbose:
-        print(f"[4-Pillar DataMix] Building preset={preset!r} -> {out_dir}", flush=True)
+        print(
+            f"[4-Pillar DataMix] Building preset={preset!r} (format={storage_format}, max_side={image_max_side}) -> {out_dir}",
+            flush=True,
+        )
 
     unique_train: list[dict[str, Any]] = []
     expanded_train: list[dict[str, Any]] = []
@@ -626,6 +942,8 @@ def build_4pillar_embed_datamix(
             output_dir=out_dir,
             image_max_side=image_max_side,
             jpeg_quality=jpeg_quality,
+            storage_format=storage_format,
+            pack_shard_mb=pack_shard_mb,
             verbose=verbose,
         )
         source_counts[spec.name] = len(recs)
@@ -650,6 +968,8 @@ def build_4pillar_embed_datamix(
             output_dir=out_dir,
             image_max_side=image_max_side,
             jpeg_quality=jpeg_quality,
+            storage_format=storage_format,
+            pack_shard_mb=pack_shard_mb,
             verbose=verbose,
         )
         for r in vrecs:
@@ -675,6 +995,8 @@ def build_4pillar_embed_datamix(
 
     summary = {
         "preset": preset,
+        "storage_format": storage_format,
+        "image_max_side": image_max_side,
         "output_dir": str(out_dir),
         "unique_train_manifest": str(unique_path),
         "train_manifest": str(train_path),

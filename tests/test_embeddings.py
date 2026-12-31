@@ -495,3 +495,112 @@ def test_zero_shot_and_knn_probe_helpers() -> None:
     assert 0.0 <= zs["top1"] <= 1.0
 
 
+def test_sharded_binary_pack_dataset_and_highres_summary(tmp_path: Path) -> None:
+    import io
+    import json
+    import pickle
+    from PIL import Image
+    from deepkedi.data.embed_datamix import summarize_embed_mix
+    from deepkedi.data.image_text import LocalManifestImageTextDataset
+
+    # 1. Verify highres_100k preset summary
+    s = summarize_embed_mix("highres_100k")
+    assert s["total_unique_images"] == 99_000
+    assert s["total_effective_train_rows"] == 108_600
+    assert s["default_image_max_side"] == 1024
+    assert s["default_storage_format"] == "pack"
+    assert s["domain_effective_mix"]["ocr_doc"]["pct"] > 40.0
+
+    # 2. Build a real concatenated binary JPEG pack & verify O(1) random access + pickle safety
+    pack_rel = "packs/demo_000.bin"
+    pack_abs = tmp_path / pack_rel
+    pack_abs.parent.mkdir(parents=True, exist_ok=True)
+
+    colors = [(220, 20, 20), (20, 220, 20), (20, 20, 220)]
+    records = []
+    offset = 0
+    with pack_abs.open("wb") as fh:
+        for i, col in enumerate(colors):
+            im = Image.new("RGB", (64, 64), color=col)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=95)
+            jb = buf.getvalue()
+            fh.write(jb)
+            records.append(
+                {
+                    "pack": [pack_rel, offset, len(jb)],
+                    "caption": f"color block {i}",
+                    "domain": "ocr_doc",
+                    "cache_idx": i,
+                }
+            )
+            offset += len(jb)
+
+    manifest = tmp_path / "train_manifest.jsonl"
+    manifest.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    ds = LocalManifestImageTextDataset(manifest_path=manifest, image_root=tmp_path, return_raw=True)
+    # Prime handle then verify pickling (simulates Windows DataLoader spawn worker)
+    _ = ds[0]
+    ds_unpickled = pickle.loads(pickle.dumps(ds))
+    for i, col in enumerate(colors):
+        row = ds_unpickled[i]
+        rgb = row["raw_rgb"]
+        assert rgb.shape == (64, 64, 3)
+        mean_rgb = rgb.mean(axis=(0, 1))
+        # Dominant RGB channel must match the packed image color
+        assert int(np.argmax(mean_rgb)) == i
+        assert row["caption"] == f"color block {i}"
+    ds._pack_reader.close()
+    ds_unpickled._pack_reader.close()
+
+
+def test_phase15_highres_adaptation_preserves_logits(tmp_path: Path) -> None:
+    from safetensors.torch import load_file as load_safetensors
+    from deepkedi.models.embeddings import save_embed_checkpoint
+
+    tok = _SimpleWordTokenizer(vocab_size=128)
+    cfg_lo = build_embed_config("tiny", vocab_size=tok.vocab_size, image_size=64, max_text_len=16)
+    model_lo = DeepKediDualEncoder(cfg_lo)
+    with torch.no_grad():
+        model_lo.logit_scale.fill_(3.2)
+        model_lo.logit_bias.fill_(-7.5)
+    ckpt_lo = save_embed_checkpoint(model_lo, tmp_path / "ckpt_64")
+
+    # Adapt weights into a 128x128 model via dynamic 2D-RoPE with auto_init_logit_bias=False
+    cfg_hi = build_embed_config("tiny", vocab_size=tok.vocab_size, image_size=128, max_text_len=16)
+    model_hi = DeepKediDualEncoder(cfg_hi)
+    model_hi.load_state_dict(load_safetensors(str(ckpt_lo / "model.safetensors")), strict=True)
+
+    tf = ImagePreprocessor(image_size=128, train=False)
+    ds = SyntheticImageTextDataset(num_samples=16, image_size=128, seed=7, transform=tf)
+    loader = DataLoader(ds, batch_size=8, shuffle=False, collate_fn=ImageTextCollator(tok, max_text_len=16))
+
+    tcfg = EmbedTrainConfig(
+        run_name="test-highres-adapt",
+        output_dir=str(tmp_path / "run_128"),
+        micro_batch_size=8,
+        effective_batch_size=8,
+        use_grad_cache=False,
+        auto_init_logit_bias=False,
+        max_steps=2,
+        learning_rate=1e-4,
+        dtype="fp32",
+        grad_checkpointing=True,
+        log_interval=1,
+        eval_interval=2,
+        save_interval=2,
+    )
+    summary = run_embed_training(
+        model=model_hi,
+        train_loader=loader,
+        cfg=tcfg,
+        device=torch.device("cpu"),
+        verbose=False,
+    )
+    assert summary["steps_completed"] == 2
+    # Logit bias should remain near pretrained -7.5 (not reset to -log(7) ~= -1.95!)
+    assert model_hi.logit_bias.item() < -6.0
+
+
+

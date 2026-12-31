@@ -9,6 +9,7 @@ of the box.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import io
 import json
 import math
 from pathlib import Path
@@ -31,6 +32,58 @@ except ImportError:  # pragma: no cover
 # ----------------------------------------------------------------------
 # Pure-PyTorch Image Preprocessing & Light Augmentation
 # ----------------------------------------------------------------------
+
+
+def decode_jpeg_bytes_rgb(buf: bytes) -> np.ndarray:
+    """Decode raw JPEG/PNG bytes into a contiguous uint8 RGB array ``[H, W, 3]``."""
+    if PILImage is None:
+        raise ImportError("Pillow (PIL) is required to decode packed image bytes.")
+    with PILImage.open(io.BytesIO(buf)) as im:
+        return np.array(im.convert("RGB"), dtype=np.uint8, copy=True)
+
+
+class ShardedBinaryPackReader:
+    """Pickling-safe O(1) random-access reader for concatenated JPEG ``.bin`` packs.
+
+    Each manifest record carries ``"pack": [rel_shard_path, byte_offset, byte_length]``.
+    File handles are opened lazily per worker process and omitted from pickle state so
+    PyTorch ``DataLoader(num_workers>0)`` works seamlessly on both Windows (spawn) and
+    Linux (fork) with zero loose JPEG files or tar unpacking.
+    """
+
+    def __init__(self, root_dir: str | Path) -> None:
+        self.root_dir = Path(root_dir)
+        self._handles: dict[str, Any] = {}
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {"root_dir": self.root_dir}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.root_dir = state["root_dir"]
+        self._handles = {}
+
+    def read_bytes(self, pack_ref: Sequence[Any]) -> bytes:
+        shard_rel, offset, length = str(pack_ref[0]), int(pack_ref[1]), int(pack_ref[2])
+        fh = self._handles.get(shard_rel)
+        if fh is None or fh.closed:
+            p = Path(shard_rel)
+            if not p.is_absolute():
+                p = self.root_dir / p
+            fh = p.open("rb")
+            self._handles[shard_rel] = fh
+        fh.seek(offset)
+        return fh.read(length)
+
+    def load_rgb(self, pack_ref: Sequence[Any]) -> np.ndarray:
+        return decode_jpeg_bytes_rgb(self.read_bytes(pack_ref))
+
+    def close(self) -> None:
+        for fh in self._handles.values():
+            try:
+                fh.close()
+            except Exception:
+                pass
+        self._handles.clear()
 
 
 def load_image_rgb_array(image_or_path: Any) -> np.ndarray:
@@ -348,6 +401,7 @@ class LocalManifestImageTextDataset(Dataset):
         self.image_root = Path(image_root) if image_root is not None else self.manifest_path.parent
         self.transform = transform
         self.return_raw = return_raw
+        self._pack_reader = ShardedBinaryPackReader(self.image_root)
 
         raw_text = self.manifest_path.read_text(encoding="utf-8").strip()
         if raw_text.startswith("["):
@@ -395,8 +449,11 @@ class LocalManifestImageTextDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         rec = self.records[idx]
-        img_path = self._resolve_image_path(rec["image"])
-        rgb = load_image_rgb_array(img_path)
+        if "pack" in rec and rec["pack"] is not None:
+            rgb = self._pack_reader.load_rgb(rec["pack"])
+        else:
+            img_path = self._resolve_image_path(rec["image"])
+            rgb = load_image_rgb_array(img_path)
 
         # When offline teacher cache is active, always use the primary caption embedded by the teacher
         if self.teacher_img is not None:
@@ -645,27 +702,98 @@ class FrozenHFTeacher:
             getattr(cfg, "text_config", None), "max_position_embeddings", None
         )
 
+        # Detect standard SigLIP/SigLIP-2 square-resize processor for fast GPU normalization
+        # (bit-exact to SiglipImageProcessor, avoids slow single-threaded float32 Python loops)
+        self._fast_img_size: tuple[int, int] | None = None
+        self._fast_resample: int = 2  # PIL.Image.Resampling.BILINEAR
+        self._fast_rescale: float = 1.0 / 255.0
+        self._fast_mean: torch.Tensor | None = None
+        self._fast_std: torch.Tensor | None = None
+        self._fast_tokenizer: Any = getattr(self.processor, "tokenizer", None)
+
+        img_proc = getattr(self.processor, "image_processor", None)
+        if img_proc is not None and self._fast_tokenizer is not None:
+            size = getattr(img_proc, "size", None)
+            do_resize = bool(getattr(img_proc, "do_resize", False))
+            do_crop = bool(getattr(img_proc, "do_center_crop", False))
+            do_rescale = bool(getattr(img_proc, "do_rescale", True))
+            do_norm = bool(getattr(img_proc, "do_normalize", True))
+            h_sz = size.get("height") if isinstance(size, dict) else getattr(size, "height", None)
+            w_sz = size.get("width") if isinstance(size, dict) else getattr(size, "width", None)
+            if (
+                do_resize
+                and not do_crop
+                and do_rescale
+                and do_norm
+                and h_sz is not None
+                and w_sz is not None
+            ):
+                self._fast_img_size = (int(h_sz), int(w_sz))
+                self._fast_resample = int(getattr(img_proc, "resample", 2))
+                self._fast_rescale = float(getattr(img_proc, "rescale_factor", 1.0 / 255.0))
+                self._fast_mean = torch.tensor(
+                    list(getattr(img_proc, "image_mean", [0.5, 0.5, 0.5])),
+                    dtype=torch.float32,
+                    device=self.device,
+                ).view(1, 3, 1, 1)
+                self._fast_std = torch.tensor(
+                    list(getattr(img_proc, "image_std", [0.5, 0.5, 0.5])),
+                    dtype=torch.float32,
+                    device=self.device,
+                ).view(1, 3, 1, 1)
+
+    @property
+    def fast_image_size(self) -> tuple[int, int] | None:
+        """Return ``(H, W)`` if fast multi-threaded PIL resize + GPU normalize is active."""
+        return self._fast_img_size
+
     @torch.no_grad()
     def encode(
         self,
         raw_rgbs: Sequence[np.ndarray],
         captions: Sequence[str],
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        pil_images = [array_to_pil(rgb) for rgb in raw_rgbs]
-        proc_kwargs: dict[str, Any] = {
-            "text": list(captions),
-            "images": pil_images,
-            "padding": "max_length",
-            "truncation": True,
-            "return_tensors": "pt",
-        }
-        if self.max_text_length is not None:
-            proc_kwargs["max_length"] = int(self.max_text_length)
-        inputs = self.processor(**proc_kwargs)
-        inputs = {
-            k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
-            for k, v in inputs.items()
-        }
+        if self._fast_img_size is not None and self._fast_mean is not None and self._fast_std is not None:
+            th, tw = self._fast_img_size
+            ready: list[np.ndarray] = []
+            for rgb in raw_rgbs:
+                if rgb.shape[0] == th and rgb.shape[1] == tw and rgb.dtype == np.uint8:
+                    ready.append(rgb)
+                else:
+                    im = array_to_pil(rgb).resize((tw, th), resample=self._fast_resample)
+                    ready.append(np.array(im, dtype=np.uint8, copy=True))
+            arr = np.stack(ready, axis=0)  # [B, H, W, 3] uint8
+            pv = torch.from_numpy(arr).to(self.device, non_blocking=True)
+            pv = pv.permute(0, 3, 1, 2).float() * self._fast_rescale
+            pv = ((pv - self._fast_mean) / self._fast_std).to(self.dtype)
+
+            tok_kwargs: dict[str, Any] = {
+                "padding": "max_length",
+                "truncation": True,
+                "return_tensors": "pt",
+            }
+            if self.max_text_length is not None:
+                tok_kwargs["max_length"] = int(self.max_text_length)
+            tok_out = self._fast_tokenizer(list(captions), **tok_kwargs)
+            inputs: dict[str, Any] = {"pixel_values": pv}
+            for k, v in tok_out.items():
+                inputs[k] = v.to(self.device, non_blocking=True)
+        else:
+            pil_images = [array_to_pil(rgb) for rgb in raw_rgbs]
+            proc_kwargs: dict[str, Any] = {
+                "text": list(captions),
+                "images": pil_images,
+                "padding": "max_length",
+                "truncation": True,
+                "return_tensors": "pt",
+            }
+            if self.max_text_length is not None:
+                proc_kwargs["max_length"] = int(self.max_text_length)
+            inputs = self.processor(**proc_kwargs)
+            inputs = {
+                k: (v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device))
+                for k, v in inputs.items()
+            }
         img_feats = self.model.get_image_features(pixel_values=inputs["pixel_values"])
         txt_kwargs = {"input_ids": inputs["input_ids"]}
         if "attention_mask" in inputs:
@@ -738,6 +866,7 @@ def precompute_teacher_cache_memmap(
     Uses multi-threaded JPEG decoding so cloud GPUs (L40S/H100) stay saturated.
     """
     from concurrent.futures import ThreadPoolExecutor
+    import threading
     import time
 
     manifest_path = Path(manifest_path)
@@ -811,24 +940,79 @@ def precompute_teacher_cache_memmap(
     processed_now = 0
     last_flush = start_row
 
+    fast_hw = getattr(teacher, "fast_image_size", None)
+    fast_resample = int(getattr(teacher, "_fast_resample", 2))
+    tls = threading.local()
+    all_handles: list[Any] = []
+    handles_lock = threading.Lock()
+
+    def _get_pack_fh(shard_rel: str) -> Any:
+        cache = getattr(tls, "handles", None)
+        if cache is None:
+            cache = {}
+            tls.handles = cache
+        fh = cache.get(shard_rel)
+        if fh is None or fh.closed:
+            sp = Path(shard_rel)
+            if not sp.is_absolute():
+                sp = img_root / sp
+            fh = sp.open("rb")
+            cache[shard_rel] = fh
+            with handles_lock:
+                all_handles.append(fh)
+        return fh
+
     def _load_one(i: int) -> tuple[np.ndarray, str]:
         rec = records[i]
+        cap = str(rec.get("caption", rec.get("text", ""))).strip() or "image"
+        if "pack" in rec and rec["pack"] is not None:
+            shard_rel, offset, length = str(rec["pack"][0]), int(rec["pack"][1]), int(rec["pack"][2])
+            fh = _get_pack_fh(shard_rel)
+            fh.seek(offset)
+            buf = fh.read(length)
+            if fast_hw is not None and PILImage is not None:
+                with PILImage.open(io.BytesIO(buf)) as im:
+                    im_rgb = im.convert("RGB")
+                    if im_rgb.size != (fast_hw[1], fast_hw[0]):
+                        im_rgb = im_rgb.resize((fast_hw[1], fast_hw[0]), resample=fast_resample)
+                    return np.array(im_rgb, dtype=np.uint8, copy=True), cap
+            return decode_jpeg_bytes_rgb(buf), cap
         p = Path(rec["image"])
         if not p.is_absolute():
             p = img_root / p
-        return load_image_rgb_array(p), (str(rec.get("caption", rec.get("text", ""))).strip() or "image")
+        if fast_hw is not None and PILImage is not None:
+            with PILImage.open(p) as im:
+                im_rgb = im.convert("RGB")
+                if im_rgb.size != (fast_hw[1], fast_hw[0]):
+                    im_rgb = im_rgb.resize((fast_hw[1], fast_hw[0]), resample=fast_resample)
+                return np.array(im_rgb, dtype=np.uint8, copy=True), cap
+        return load_image_rgb_array(p), cap
 
     pool = ThreadPoolExecutor(max_workers=max(1, int(num_workers))) if num_workers > 1 else None
+    prefetch_pool = ThreadPoolExecutor(max_workers=1) if num_workers > 1 else None
+
+    def _load_batch(b_start: int, b_end: int) -> tuple[list[np.ndarray], list[str]]:
+        idxs = range(b_start, b_end)
+        loaded = list(pool.map(_load_one, idxs)) if pool is not None else [_load_one(i) for i in idxs]
+        return [x[0] for x in loaded], [x[1] for x in loaded]
+
+    ranges = [(s, min(total_rows, s + batch_size)) for s in range(start_row, total_rows, batch_size)]
     try:
-        for batch_start in range(start_row, total_rows, batch_size):
-            batch_end = min(total_rows, batch_start + batch_size)
-            idxs = range(batch_start, batch_end)
-            if pool is not None:
-                loaded = list(pool.map(_load_one, idxs))
+        next_fut = (
+            prefetch_pool.submit(_load_batch, ranges[0][0], ranges[0][1])
+            if (prefetch_pool is not None and ranges)
+            else None
+        )
+        for idx_b, (batch_start, batch_end) in enumerate(ranges):
+            if next_fut is not None:
+                rgbs, caps = next_fut.result()
+                if idx_b + 1 < len(ranges):
+                    ns, ne = ranges[idx_b + 1]
+                    next_fut = prefetch_pool.submit(_load_batch, ns, ne)
+                else:
+                    next_fut = None
             else:
-                loaded = [_load_one(i) for i in idxs]
-            rgbs = [x[0] for x in loaded]
-            caps = [x[1] for x in loaded]
+                rgbs, caps = _load_batch(batch_start, batch_end)
 
             t_img, t_txt = teacher.encode(rgbs, caps)
             img_mm[batch_start:batch_end] = t_img.cpu().to(torch.float16).numpy()
@@ -858,7 +1042,14 @@ def precompute_teacher_cache_memmap(
             print(f"\n[TeacherCache] Paused safely at {last_flush:,}/{total_rows:,} rows.", flush=True)
         raise
     finally:
+        if prefetch_pool is not None:
+            prefetch_pool.shutdown(wait=False)
         if pool is not None:
             pool.shutdown(wait=False)
+        for fh in all_handles:
+            try:
+                fh.close()
+            except Exception:
+                pass
 
     return cache_dir

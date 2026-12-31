@@ -43,24 +43,25 @@ $CloudPy = Join-Path $PSScriptRoot "cloud.py"
 $ExtraFlags = ""
 switch ($GpuProfile) {
     "Ada48" {
+        # Measured on L40S 44.4 GiB: bs=256 no-ckpt = 44.5 GiB (80MB OOM), bs=192 no-ckpt = ~34 GiB (10+ GiB headroom, 1x fwd!)
         $Gpus = @("NVIDIA L40S", "NVIDIA RTX 6000 Ada Generation")
         $RatePerHr = 1.09
-        $BS = "256"; $Workers = "8"
+        $BS = "192"; $Workers = "8"
     }
     "PRO5000" {
         $Gpus = @("NVIDIA RTX PRO 5000 Blackwell")
         $RatePerHr = 0.96
-        $BS = "256"; $Workers = "8"
+        $BS = "192"; $Workers = "8"
     }
     "PRO4500" {
         $Gpus = @("NVIDIA RTX PRO 4500 Blackwell")
         $RatePerHr = 0.72
-        $BS = "256"; $Workers = "8"
+        $BS = "128"; $Workers = "8"
     }
     "L40" {
         $Gpus = @("NVIDIA L40")
         $RatePerHr = 0.82
-        $BS = "256"; $Workers = "8"
+        $BS = "192"; $Workers = "8"
     }
     "A5000" {
         $Gpus = @("NVIDIA RTX A5000")
@@ -71,7 +72,7 @@ switch ($GpuProfile) {
     "A40" {
         $Gpus = @("NVIDIA A40")
         $RatePerHr = 0.59
-        $BS = "256"; $Workers = "8"
+        $BS = "192"; $Workers = "8"
     }
     "H100NVL" {
         $Gpus = @("NVIDIA H100 NVL")

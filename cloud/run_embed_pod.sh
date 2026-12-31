@@ -23,7 +23,9 @@ mkdir -p "${OUT_DIR}" "${DATA_DIR}"
 export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export TOKENIZERS_PARALLELISM=true
 
-# Resolve tokenizer + read-only SVD warm-start weights from DK_INIT_RUN (e.g. deepkedi_404m_s1)
+# Resolve tokenizer + optional warm-start from DK_INIT_RUN:
+#   - Dual-encoder run (checkpoint_best/model.safetensors + embed_config.json) -> --init-from (Phase 1.5 high-res adapt)
+#   - LLM run (checkpoint_anneal_final / checkpoint_pretrain_final / latest)     -> --init-text-emb-from (SVD warm-start)
 TOK_ARG=""
 WARMSTART_ARG=""
 if [ -n "${DK_INIT_RUN:-}" ]; then
@@ -31,7 +33,11 @@ if [ -n "${DK_INIT_RUN:-}" ]; then
   if [ -d "${INIT_BASE}/tokenizer" ]; then
     TOK_ARG="--tokenizer-dir ${INIT_BASE}/tokenizer"
   fi
-  if [ -f "${INIT_BASE}/checkpoint_anneal_final/model.safetensors" ]; then
+  if [ -f "${INIT_BASE}/checkpoint_best/model.safetensors" ] && [ -f "${INIT_BASE}/checkpoint_best/embed_config.json" ]; then
+    WARMSTART_ARG="--init-from ${INIT_BASE}/checkpoint_best"
+  elif [ -f "${INIT_BASE}/checkpoint_final/model.safetensors" ] && [ -f "${INIT_BASE}/checkpoint_final/embed_config.json" ]; then
+    WARMSTART_ARG="--init-from ${INIT_BASE}/checkpoint_final"
+  elif [ -f "${INIT_BASE}/checkpoint_anneal_final/model.safetensors" ]; then
     WARMSTART_ARG="--init-text-emb-from ${INIT_BASE}/checkpoint_anneal_final"
   elif [ -f "${INIT_BASE}/checkpoint_pretrain_final/model.safetensors" ]; then
     WARMSTART_ARG="--init-text-emb-from ${INIT_BASE}/checkpoint_pretrain_final"
@@ -59,16 +65,56 @@ if [ -d "${DATA_DIR}/image_tars" ]; then
   log "unpack complete!"
 fi
 
-if [ ! -f "${DATA_DIR}/teacher_cache/meta.json" ] || [ ! -f "${DATA_DIR}/train_manifest.jsonl" ]; then
+NEED_TEACHER=1
+case " ${DK_TRAIN_ARGS:-} " in
+  *" --distill-weight 0 "*|*" --distill-weight 0.0 "*) NEED_TEACHER=0 ;;
+esac
+if [ "${DK_SKIP_TEACHER_CACHE:-0}" = "1" ]; then
+  NEED_TEACHER=0
+fi
+
+TEACHER_DONE=0
+if [ -f "${DATA_DIR}/teacher_cache/meta.json" ]; then
+  TEACHER_DONE=$(python3 -c "import json; m=json.load(open('${DATA_DIR}/teacher_cache/meta.json')); print(1 if m.get('completed_rows',0) >= m.get('total_rows',1) > 0 else 0)" 2>/dev/null || echo 0)
+fi
+
+if [ ! -f "${DATA_DIR}/train_manifest.jsonl" ]; then
   log "preparing ${PRESET_MIX} + teacher cache (${TEACHER_MODEL}, bs=${TEACHER_BS}) -> ${DATA_DIR}"
+  SKIP_TC_ARG=""
+  [ "${NEED_TEACHER}" = "0" ] && SKIP_TC_ARG="--skip-teacher-cache"
+  # shellcheck disable=SC2086
   python3 -u -m deepkedi.scripts.prepare_embed_datamix \
     --preset "${PRESET_MIX}" \
     --output-dir "${DATA_DIR}" \
     --teacher "${TEACHER_MODEL}" \
     --teacher-batch-size "${TEACHER_BS}" \
-    --dtype bf16
+    --dtype bf16 ${SKIP_TC_ARG}
+elif [ "${NEED_TEACHER}" = "1" ] && [ "${TEACHER_DONE}" = "0" ]; then
+  log "resuming/finishing teacher cache (${TEACHER_MODEL}, bs=${TEACHER_BS}) on prebuilt packs at ${DATA_DIR}"
+  python3 -u -m deepkedi.scripts.prepare_embed_datamix \
+    --preset "${PRESET_MIX}" \
+    --output-dir "${DATA_DIR}" \
+    --teacher "${TEACHER_MODEL}" \
+    --teacher-batch-size "${TEACHER_BS}" \
+    --dtype bf16 \
+    --teacher-cache-only
+  if [ -n "${DK_DATA_REPO:-}" ] && [ -n "${DK_DATA_SUBDIR:-}" ]; then
+    log "syncing completed teacher_cache back to hf://datasets/${DK_DATA_REPO}/${DK_DATA_SUBDIR}/teacher_cache ..."
+    python3 - <<'EOF' || log "teacher_cache sync back failed (non-fatal)"
+import os
+from huggingface_hub import HfApi
+HfApi().upload_folder(
+    folder_path=os.path.join(os.environ["DK_DATA_DIR"], "teacher_cache"),
+    repo_id=os.environ["DK_DATA_REPO"],
+    repo_type="dataset",
+    path_in_repo=f"{os.environ['DK_DATA_SUBDIR'].strip('/')}/teacher_cache",
+    commit_message="Upload completed SigLIP-2 teacher cache from pod",
+)
+print("teacher_cache synced back to dataset repo!")
+EOF
+  fi
 else
-  log "reusing existing 4-pillar mix + teacher cache at ${DATA_DIR}"
+  log "reusing complete dataset + teacher cache at ${DATA_DIR} (zero unpack for binary packs)"
 fi
 
 # Step 2: Train DeepKedi-Embed-Base (auto-resumes if checkpoint_latest/training_state.pt exists)
