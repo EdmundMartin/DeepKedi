@@ -17,13 +17,13 @@ param(
     [string]$GpuProfile = "A40",
     [ValidateSet("SECURE", "COMMUNITY")]
     [string]$Cloud = "SECURE",
-    [string]$RunName = "deepkedi_embed_base_scale1m",
+    [string]$RunName = "deepkedi_embed_base_scale1m_v2",
     [string]$RunsRepo = "edededdy/deepkedi-runs",
     [string]$InitRun = "deepkedi_embed_base_400k",
     [string]$DataRepo = "edededdy/deepkedi-data-25b",
     [string]$DataSubdir = "embed_scale_1m",
     [int]$Epochs = 4,
-    [double]$BudgetUsd = 6.50,
+    [double]$BudgetUsd = 7.50,
     [double]$MaxHours = 0.0,
     [switch]$AllowDirty,
     [switch]$DryRun
@@ -46,7 +46,7 @@ if ($MaxHours -le 0.0) {
 }
 Write-Host "Stage A (scale_1m @ 256) | Run=$RunName | Profile=$GpuProfile | Rate=`$$RatePerHr/hr ($Cloud) | Cap=${MaxHours}h (~`$$([math]::Round($MaxHours * $RatePerHr, 2)) max) | Epochs=$Epochs | BS=$BS" -ForegroundColor Cyan
 
-$TrainArgs = "--preset base --epochs $Epochs --micro-batch-size $BS --effective-batch-size $BS --no-grad-cache --optimizer adamw --lr 4e-4 --warmup-steps 500 --distill-weight 2.0 --distill-temp 0.02 --distill-rel-weight 1.0 --distill-feat-weight 2.0 --dtype bf16 --num-workers $Workers --eval-interval 500 --eval-max-samples 1500 --save-interval 500 --log-interval 50"
+$TrainArgs = "--preset base --epochs $Epochs --micro-batch-size $BS --effective-batch-size $BS --no-grad-cache --optimizer adamw --lr 2.5e-4 --warmup-steps 500 --distill-weight 2.0 --distill-temp 0.02 --distill-rel-weight 1.0 --distill-feat-weight 2.0 --dtype bf16 --num-workers $Workers --eval-interval 500 --eval-max-samples 1500 --save-interval 500 --log-interval 50"
 
 $ArgsList = @(
     $CloudPy, "launch", $RunName,

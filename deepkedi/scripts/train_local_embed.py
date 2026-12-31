@@ -398,6 +398,7 @@ def main() -> None:
         distill_temp=args.distill_temp,
         distill_rel_weight=args.distill_rel_weight,
         distill_feat_weight=args.distill_feat_weight,
+        align_teacher_proj=bool(args.init_from),
         dtype=args.dtype,
         grad_checkpointing=args.grad_checkpointing,
         log_interval=args.log_interval,

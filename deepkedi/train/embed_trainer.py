@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from safetensors.torch import load_file as load_safetensors
 
@@ -78,6 +79,7 @@ class EmbedTrainConfig:
     distill_temp: float = 0.02
     distill_rel_weight: float = 1.0
     distill_feat_weight: float = 2.0
+    align_teacher_proj: bool = False  # Closed-form Procrustes SVD init of teacher_proj on --init-from continuation
 
     # Precision & memory
     dtype: Literal["bf16", "fp16", "fp32"] = "bf16"
@@ -237,6 +239,83 @@ def warmstart_text_embeddings_from_llm(
         "src_dim": d_src,
         "dst_dim": d_dst,
         "method": method,
+    }
+
+
+def align_teacher_projection_procrustes(
+    model: DeepKediDualEncoder,
+    teacher_proj: nn.Linear,
+    train_loader: DataLoader,
+    device: torch.device,
+    dtype_name: str = "bf16",
+    teacher: FrozenHFTeacher | None = None,
+    max_batches: int = 6,
+) -> dict[str, float]:
+    """Closed-form Orthogonal Procrustes SVD alignment of ``teacher_proj`` before step 1.
+
+    When continuing from a pretrained dual-encoder checkpoint (``--init-from``),
+    initializing ``teacher_proj`` randomly causes the feature-cosine distillation loss
+    to rotate and scramble the already-converged student weights. Solving
+    ``W = U @ Vt`` from ``svd(T.T @ S)`` aligns ``teacher_proj`` to the student's
+    existing embedding geometry on step 0 while keeping ``W.T @ W = I`` (exact isometry).
+    """
+    was_training = model.training
+    model.eval()
+    s_vecs: list[torch.Tensor] = []
+    t_vecs: list[torch.Tensor] = []
+
+    with torch.no_grad():
+        for b_idx, batch in enumerate(train_loader):
+            if b_idx >= max_batches:
+                break
+            if "teacher_image_embeds" in batch and "teacher_text_embeds" in batch:
+                ti = batch["teacher_image_embeds"].to(device, non_blocking=True)
+                tt = batch["teacher_text_embeds"].to(device, non_blocking=True)
+            elif teacher is not None and "raw_rgbs" in batch:
+                ti, tt = teacher.encode(batch["raw_rgbs"], batch["captions"])
+                ti, tt = ti.to(device), tt.to(device)
+            else:
+                break
+
+            pv = batch["pixel_values"].to(device, non_blocking=True)
+            ids = batch["input_ids"].to(device, non_blocking=True)
+            mask = batch["attention_mask"].to(device, non_blocking=True)
+            with get_autocast_ctx(dtype_name, device):
+                si = model.encode_image(pv, normalize=True)
+                st = model.encode_text(ids, attention_mask=mask, normalize=True)
+
+            s_vecs.append(F.normalize(si.float(), p=2, dim=-1).cpu())
+            s_vecs.append(F.normalize(st.float(), p=2, dim=-1).cpu())
+            t_vecs.append(F.normalize(ti.float(), p=2, dim=-1).cpu())
+            t_vecs.append(F.normalize(tt.float(), p=2, dim=-1).cpu())
+
+    if was_training:
+        model.train()
+
+    if not s_vecs:
+        return {"n_vecs": 0.0, "cos_before": 0.0, "cos_after": 0.0}
+
+    S = torch.cat(s_vecs, dim=0)  # [2N, d_s]
+    T = torch.cat(t_vecs, dim=0)  # [2N, d_t]
+
+    with torch.no_grad():
+        w_old = teacher_proj.weight.detach().float().cpu()
+        p_before = F.normalize(S @ w_old.T, p=2, dim=-1)
+        cos_before = float((p_before * T).sum(dim=-1).mean().item())
+
+        # Solve max_{W^T W = I} trace(W^T (T^T S)) via reduced SVD
+        M = T.T @ S  # [d_t, d_s]
+        u, _, vt = torch.linalg.svd(M, full_matrices=False)
+        w_opt = u @ vt  # [d_t, d_s]
+        teacher_proj.weight.copy_(w_opt.to(device=teacher_proj.weight.device, dtype=teacher_proj.weight.dtype))
+
+        p_after = F.normalize(S @ w_opt.T, p=2, dim=-1)
+        cos_after = float((p_after * T).sum(dim=-1).mean().item())
+
+    return {
+        "n_vecs": float(S.size(0)),
+        "cos_before": round(cos_before, 4),
+        "cos_after": round(cos_after, 4),
     }
 
 
@@ -502,6 +581,26 @@ def run_embed_training(
             teacher_img_proj.load_state_dict(ckpt_state["teacher_img_proj"])
         if verbose:
             print(f"[EmbedTrain] Resumed from step {global_step} (best_r1={best_r1:.4f})", flush=True)
+
+    # When continuing from a pretrained checkpoint (--init-from), align teacher_proj via
+    # closed-form Procrustes SVD on step 0 so random projection gradients never scramble
+    # the already-converged student representations.
+    if global_step == 0 and cfg.align_teacher_proj and isinstance(teacher_proj, nn.Linear):
+        align_info = align_teacher_projection_procrustes(
+            model=model,
+            teacher_proj=teacher_proj,
+            train_loader=train_loader,
+            device=device,
+            dtype_name=cfg.dtype,
+            teacher=teacher,
+            max_batches=6,
+        )
+        if verbose:
+            print(
+                f"[EmbedTrain] Procrustes-aligned teacher_proj on {int(align_info['n_vecs']):,} vecs: "
+                f"cos {align_info['cos_before']:+.4f} -> {align_info['cos_after']:+.4f}",
+                flush=True,
+            )
 
     def _save_state(tag: str, extra: dict[str, Any] | None = None) -> Path:
         meta = {

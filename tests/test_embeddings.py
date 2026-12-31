@@ -603,4 +603,50 @@ def test_phase15_highres_adaptation_preserves_logits(tmp_path: Path) -> None:
     assert model_hi.logit_bias.item() < -6.0
 
 
+def test_procrustes_teacher_proj_alignment() -> None:
+    import torch.nn as nn
+    from deepkedi.train.embed_trainer import align_teacher_projection_procrustes
+
+    torch.manual_seed(123)
+    tok = _SimpleWordTokenizer(vocab_size=128)
+    cfg = build_embed_config("tiny", vocab_size=tok.vocab_size, image_size=64, max_text_len=16)
+    model = DeepKediDualEncoder(cfg).eval()
+    d_s, d_t = cfg.embed_dim, 256
+
+    # Ground-truth orthogonal map R: d_s -> d_t (shape [d_t, d_s])
+    r_true = torch.empty(d_t, d_s)
+    nn.init.orthogonal_(r_true)
+
+    tf = ImagePreprocessor(image_size=64, train=False)
+    ds = SyntheticImageTextDataset(num_samples=64, image_size=64, seed=5, transform=tf)
+    collator = ImageTextCollator(tok, max_text_len=16)
+
+    # Build a synthetic batch list whose teacher embeddings are exactly R_true @ student
+    batches = []
+    for start in range(0, 64, 16):
+        b = collator([ds[i] for i in range(start, start + 16)])
+        with torch.no_grad():
+            si = model.encode_image(b["pixel_values"], normalize=True)
+            st = model.encode_text(b["input_ids"], attention_mask=b["attention_mask"], normalize=True)
+            b["teacher_image_embeds"] = si @ r_true.T
+            b["teacher_text_embeds"] = st @ r_true.T
+        batches.append(b)
+
+    # Random mismatched projection -> Procrustes should jump cos from ~0 to > 0.999
+    proj = nn.Linear(d_s, d_t, bias=False)
+    nn.init.orthogonal_(proj.weight)
+    info = align_teacher_projection_procrustes(
+        model=model,
+        teacher_proj=proj,
+        train_loader=batches,  # type: ignore[arg-type]
+        device=torch.device("cpu"),
+        dtype_name="fp32",
+        max_batches=4,
+    )
+    assert info["n_vecs"] == 128.0
+    assert abs(info["cos_before"]) < 0.25
+    assert info["cos_after"] > 0.999
+
+
+
 
