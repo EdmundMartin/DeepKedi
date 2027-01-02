@@ -96,10 +96,11 @@ def render_training_progression_chart(
     f_bold = _load_font(12 * s, bold=True)
 
     max_step = max((int(p["step"]) for p in eval_points), default=20000)
-    draw.text((36 * s, 22 * s), "DeepKedi-Embed-Base-161M — Retrieval Progression", fill=TEXT, font=f_title)
+    title_str = "DeepKedi-Embed-Base-161M-512 — High-Res Retrieval Progression" if max_step <= 5000 else "DeepKedi-Embed-Base-161M — Retrieval Progression"
+    draw.text((36 * s, 22 * s), title_str, fill=TEXT, font=f_title)
     draw.text(
         (36 * s, 52 * s),
-        subtitle or f"Held-out validation Mean R@1 (%) across {max_step:,} steps (256×256, SigLIP-2-SO400M distillation)",
+        subtitle or f"Held-out validation Mean R@1 (%) across {max_step:,} steps (SigLIP-2-SO400M distillation)",
         fill=MUTED,
         font=f_sub,
     )
@@ -111,8 +112,12 @@ def render_training_progression_chart(
         (100.0 * (p.get("docci_r1") or p["mean_r1"]) for p in eval_points),
         default=45.0,
     )
-    y_max = 56.0 if max_val > 42.0 else 48.0
-    y_step = 8
+    if max_val > 50.0:
+        y_max, y_step = 64.0, 8
+    elif max_val > 42.0:
+        y_max, y_step = 56.0, 8
+    else:
+        y_max, y_step = 48.0, 8
 
     # Horizontal grid + y ticks
     for pct in range(0, int(y_max) + 1, y_step):
@@ -123,7 +128,7 @@ def render_training_progression_chart(
         draw.text((px0 - tw - 12 * s, yy - th // 2), lbl, fill=MUTED, font=f_label)
 
     # Vertical grid + x ticks
-    tick_step = 4000
+    tick_step = 500 if max_step <= 5000 else 4000
     x_ticks = list(range(0, max_step, tick_step))
     if not x_ticks or (max_step - x_ticks[-1]) > tick_step * 0.35:
         x_ticks.append(max_step)
@@ -132,7 +137,10 @@ def render_training_progression_chart(
     for st in x_ticks:
         xx = int(px0 + (st / max_step) * (px1 - px0))
         draw.line([(xx, py0), (xx, py1)], fill=GRID, width=s)
-        lbl = f"{st // 1000}k" if st % 1000 == 0 else f"{st/1000:.1f}k"
+        if max_step <= 5000:
+            lbl = f"{st:,}"
+        else:
+            lbl = f"{st // 1000}k" if st % 1000 == 0 else f"{st/1000:.1f}k"
         tw, _ = _text_size(draw, lbl, f_label)
         draw.text((xx - tw // 2, py1 + 12 * s), lbl, fill=MUTED, font=f_label)
 
@@ -237,7 +245,7 @@ def render_domain_and_mrl_chart(
 
     bar_x0 = lp[0] + 140 * s
     bar_x1 = lp[2] - 66 * s
-    max_bar = 82.0
+    max_bar = 92.0
     for pct in [0, 20, 40, 60, 80]:
         gx = int(bar_x0 + (pct / max_bar) * (bar_x1 - bar_x0))
         draw.line([(gx, lp[1] + 54 * s), (gx, lp[3] - 32 * s)], fill=GRID, width=s)
@@ -279,8 +287,9 @@ def render_domain_and_mrl_chart(
     )
 
     gx0, gy0, gx1, gy1 = rp[0] + 54 * s, rp[1] + 74 * s, rp[2] - 24 * s, rp[3] - 66 * s
-    y_max_m = 35.0 if max((100.0 * mrl[str(d)]["mean_r1"] for d in dims), default=25.0) > 26.0 else 30.0
-    y_ticks_m = [0, 10, 20, 30]
+    max_m = max((100.0 * mrl[str(d)]["mean_r1"] for d in dims), default=25.0)
+    y_max_m = 40.0 if max_m > 30.0 else (35.0 if max_m > 26.0 else 30.0)
+    y_ticks_m = [0, 10, 20, 30, 40] if y_max_m >= 40.0 else [0, 10, 20, 30]
     for pct in y_ticks_m:
         yy = int(gy1 - (pct / y_max_m) * (gy1 - gy0))
         draw.line([(gx0, yy), (gx1, yy)], fill=GRID, width=s)
@@ -493,7 +502,9 @@ def build_model_card(
 
     # Pick milestone steps for progression table (always include best_step)
     train_epochs = int(meta.get("train_config", {}).get("epochs", 4))
-    if total_steps <= 21000:
+    if total_steps <= 5000:
+        raw_targets = [150, 450, 900, 1350, 1800, 2250, 2700, best_step, total_steps]
+    elif total_steps <= 21000:
         raw_targets = [500, 1000, 2500, 5000, 8000, 12000, 16000, best_step, total_steps]
     else:
         raw_targets = [250, 2000, 6000, 10000, 15000, 18000, 22000, best_step, total_steps]
@@ -518,6 +529,26 @@ def build_model_card(
 
     v = embed_cfg["vision"]
     t = embed_cfg["text"]
+    img_sz = int(v.get("image_size", 256))
+    is_512 = img_sz >= 512
+    model_title = "DeepKedi-Embed-Base-161M-512" if is_512 else "DeepKedi-Embed-Base-161M"
+    patch_grid = img_sz // int(v["patch_size"])
+    num_patches = patch_grid * patch_grid
+    vlm_ps = 4 if is_512 else 2
+    vlm_d = int(v["d_model"]) * vlm_ps * vlm_ps
+    vlm_grid = patch_grid // vlm_ps
+    vlm_toks = vlm_grid * vlm_grid
+    stage_cost = "~\\$16.60" if is_512 else "~\\$14.50"
+    stage_desc = (
+        f"Stage 1 `400K` (`256×256`) → Stage A `950K` (`256×256`) → Stage B `100K` (`512×512` high-res adaptation with `siglip2-so400m-patch16-512` + Procrustes SVD — `{stage_cost}` total single-GPU RunPod compute)"
+        if is_512
+        else f"`400K` Stage 1 + `950K` Stage A open-vocab continuation with Procrustes SVD teacher alignment — `{stage_cost}` total single-GPU RunPod compute"
+    )
+    sibling_note = (
+        "\n> **Fast `256×256` Sibling:** For ultra-fast thumbnail / general-purpose embedding (`4×` faster vision encoding, `76.3%` STL-10 zero-shot), see **[`edededdy/DeepKedi-Embed-Base-161M`](https://huggingface.co/edededdy/DeepKedi-Embed-Base-161M)**. Use this **`512×512`** release for high-resolution photography, spatial/compositional search, scene-text/document OCR, and AnyRes `512×512` VLM tiling.\n"
+        if is_512
+        else "\n> **High-Resolution `512×512` Sibling:** For `4×`-pixel high-res retrieval, OCR/documents, and AnyRes VLM tiling, see **[`edededdy/DeepKedi-Embed-Base-161M-512`](https://huggingface.co/edededdy/DeepKedi-Embed-Base-161M-512)**.\n"
+    )
 
     return f"""---
 license: apache-2.0
@@ -547,15 +578,15 @@ tags:
 
 <p align="center"><img src="deep_kedi.jpg" alt="DeepKedi logo" width="640"></p>
 
-# DeepKedi-Embed-Base-161M
+# {model_title}
 
-`DeepKedi-Embed-Base-161M` is a compact, from-scratch **161.07M-parameter Image/Text Dual-Encoder** (`93.22M` axial 2D-RoPE Vision Transformer + `67.86M` Bidirectional Text Encoder) trained with **SigLIP pairwise sigmoid loss**, **Matryoshka Representation Learning (MRL `128 / 256 / 512 / 768`)**, and offline relational + feature distillation from `google/siglip2-so400m-patch16-256` across **~1.25M unique open images** (`400K` Stage 1 + `950K` Stage A open-vocab continuation with Procrustes SVD teacher alignment — `~\\$14.50` total single-GPU RunPod compute).
-
+`{model_title}` is a compact, from-scratch **161.07M-parameter Image/Text Dual-Encoder** (`93.22M` axial 2D-RoPE Vision Transformer + `67.86M` Bidirectional Text Encoder) trained with **SigLIP pairwise sigmoid loss**, **Matryoshka Representation Learning (MRL `128 / 256 / 512 / 768`)**, and offline SigLIP-2-SO400M distillation across **~1.25M+ unique open images** ({stage_desc}).
+{sibling_note}
 It serves two roles out of the box:
-1. **Standalone Image/Text Embedding & Retrieval Model** — compact `768`-dim embeddings where **`128`-dim MRL (`6×` smaller vectors) scores `{100*mrl['128']['mean_r1']:.1f}%` Mean R@1** (`{100*mrl['128']['mean_r1']/mrl['768']['mean_r1']:.1f}%` of `768`-dim!) and **native Hugging Face `transformers` (`trust_remote_code=True`) support** verified to **`< 1e-7` max absolute embedding difference** against native `deepkedi`.
-2. **VLM-Ready Vision Backbone for `DeepKedi-404M-A149M-VL`** — `d_vision = 768` matches `DeepKedi-376M-A149M` 1:1, uses dynamic **axial 2D-RoPE** (resolution/aspect-ratio agnostic, ready for `512×512` adaptation and AnyRes tiling), and exposes `get_vlm_features(pixel_values, layer_idx=-2, pixel_shuffle=2)` (`64` visual tokens per `256×256` tile).
+1. **Standalone Image/Text Embedding & Retrieval Model** — compact `768`-dim embeddings where **`128`-dim MRL (`6×` smaller vectors) scores `{100*mrl['128']['mean_r1']:.1f}%` Mean R@1** (`{100*mrl['128']['mean_r1']/mrl['768']['mean_r1']:.1f}%` of `768`-dim!) and **native Hugging Face `transformers` (`trust_remote_code=True`) support** verified to **`< 1e-6` max absolute embedding difference** against native `deepkedi`.
+2. **VLM-Ready Vision Backbone for `DeepKedi-404M-A149M-VL`** — `d_vision = 768` matches `DeepKedi-376M-A149M` 1:1, uses dynamic **axial 2D-RoPE** (`{patch_grid}×{patch_grid} = {num_patches:,}` patches at `{img_sz}×{img_sz}`), and exposes `get_vlm_features(pixel_values, layer_idx=-2, pixel_shuffle={vlm_ps})` (`{vlm_toks}` visual tokens per `{img_sz}×{img_sz}` tile — ready for `1,024×1,024` AnyRes tiling!).
 
-### Headline Results (`checkpoint_best`, step `{best_step:,}`, `256×256`)
+### Headline Results (`checkpoint_best`, step `{best_step:,}`, `{img_sz}×{img_sz}`)
 
 - **`{best_r1:.1f}%` Held-Out Mean R@1** (`{100*ret['i2t_r1']:.1f}%` I2T / `{100*ret['t2i_r1']:.1f}%` T2I; **`{100*ret['i2t_r5']:.1f}%` I2T R@5** / `{100*ret['t2i_r5']:.1f}%` T2I R@5; **Median Rank `5 / 6` out of `1,500`** vs random `0.07%` R@1 / `750` MedR)
 - **`{50*(by_dom['spatial_comp']['i2t_r1']+by_dom['spatial_comp']['t2i_r1']):.1f}%` Mean R@1 / `{100*by_dom['spatial_comp']['i2t_r5']:.1f}%` I2T R@5** on **DOCCI Spatial/Compositional** (`500` held-out pairs — `200×` random)
@@ -626,12 +657,12 @@ with torch.no_grad():
     scores_128 = img_128 @ txt_128.T
 ```
 
-### Phase-2 VLM Spatial Patch Extraction (`64` Visual Tokens per `256×256` Image)
+### Phase-2 VLM Spatial Patch Extraction (`{vlm_toks}` Visual Tokens per `{img_sz}×{img_sz}` Tile)
 
 ```python
 with torch.no_grad():
-    # Penultimate ViT layer (-2) + 2x2 PixelShuffle: [B, 64, 3072], grid=(8, 8)
-    vlm_tokens, grid = model.get_vlm_features(pixel_values, layer_idx=-2, pixel_shuffle=2)
+    # Penultimate ViT layer (-2) + {vlm_ps}x{vlm_ps} PixelShuffle: [B, {vlm_toks}, {vlm_d}], grid=({vlm_grid}, {vlm_grid})
+    vlm_tokens, grid = model.get_vlm_features(pixel_values, layer_idx=-2, pixel_shuffle={vlm_ps})
     print(vlm_tokens.shape, grid)
 ```
 
@@ -644,23 +675,23 @@ embedder = DeepKediEmbedder.from_pretrained("release/DeepKedi-Embed-Base-161M", 
 scores = embedder.similarity(["cat.jpg", "dog.jpg"], ["a photo of a cat", "a photo of a dog"], dim=128)
 ```
 
-### v1 (`400K`, 12 ep) → v2 (`+950K` Stage A Scale-Up, 4 ep) Comparison
+### 3-Stage Scaling Progression (`256px 400K` → `256px 1.25M+` → **`512×512` High-Res**)
 
-| Metric | v1 (`400K`, `~\\$8.30`) | **v2 (`1.25M+`, `~\\$14.50`)** | Δ |
-|---|---:|---:|---:|
-| **Overall Mean R@1 (`768d` / `128d`)** | `24.6%` / `24.1%` | **`{100*ret['mean_r1']:.1f}%` / `{100*mrl['128']['mean_r1']:.1f}%`** | **`+{100*ret['mean_r1']-24.6:.1f}` / `+{100*mrl['128']['mean_r1']-24.1:.1f}` pts** |
-| **Overall I2T R@5 / MedR** | `50.7%` / `5` | **`{100*ret['i2t_r5']:.1f}%` / `{ret['i2t_medr']:.0f}`** | **`+{100*ret['i2t_r5']-50.7:.1f}` pts** |
-| **DOCCI Spatial Mean R@1 / I2T R@5** | `39.9%` / `75.2%` | **`{100*by_dom['spatial_comp']['mean_r1']:.1f}%` / `{100*by_dom['spatial_comp']['i2t_r5']:.1f}%`** | **`+{100*by_dom['spatial_comp']['mean_r1']-39.9:.1f}` / `+{100*by_dom['spatial_comp']['i2t_r5']-75.2:.1f}` pts** |
-| **TextCaps OCR Mean R@1 / I2T R@5** | `10.0%` / `30.4%` | **`{100*by_dom['ocr_doc']['mean_r1']:.1f}%` / `{100*by_dom['ocr_doc']['i2t_r5']:.1f}%`** | **`+{100*by_dom['ocr_doc']['mean_r1']-10.0:.1f}` / `+{100*by_dom['ocr_doc']['i2t_r5']-30.4:.1f}` pts** |
-| **STL-10 Zero-Shot Top-1 / Top-5** | `73.7%` / `98.0%` | **`{100*zs['stl10']['top1']:.1f}%` / `{100*zs['stl10']['top5']:.1f}%`** | **`+{100*zs['stl10']['top1']-73.7:.1f}` pts** |
-| **CIFAR-10 Zero-Shot Top-1** | `25.8%` | **`{100*zs['cifar10']['top1']:.1f}%`** | **`+{100*zs['cifar10']['top1']-25.8:.1f}` pts** |
-| **CIFAR-100 Zero-Shot / k-NN Top-1** | `8.7%` / `22.1%` | **`{100*zs['cifar100']['top1']:.1f}%` / `{100*knn['cifar100']['knn_top1']:.1f}%`** | **`+{100*zs['cifar100']['top1']-8.7:.1f}` / `+{100*knn['cifar100']['knn_top1']-22.1:.1f}` pts** |
+| Metric | Stage 1 (`256px`, 400K) | Stage A (`256px`, 1.25M+) | **This Release (`{img_sz}×{img_sz}`)** | Gain vs Stage 1 |
+|---|---:|---:|---:|---:|
+| **Overall Mean R@1 (`768d` / `128d`)** | `24.6%` / `24.1%` | `27.0%` / `27.6%` | **`{100*ret['mean_r1']:.1f}%` / `{100*mrl['128']['mean_r1']:.1f}%`** | **`+{100*ret['mean_r1']-24.6:.1f}` / `+{100*mrl['128']['mean_r1']-24.1:.1f}` pts** |
+| **Overall I2T / T2I R@5** | `50.7%` / `49.3%` | `54.5%` / `50.3%` | **`{100*ret['i2t_r5']:.1f}%` / `{100*ret['t2i_r5']:.1f}%`** | **`+{100*ret['i2t_r5']-50.7:.1f}` / `+{100*ret['t2i_r5']-49.3:.1f}` pts** |
+| **Overall Median Rank (`I2T / T2I`, of 1,500)** | `5 / 6` | `4 / 5` | **`{ret['i2t_medr']:.0f} / {ret['t2i_medr']:.0f}`** | **Top 0.2% of 1,500** |
+| **DOCCI Spatial Mean R@1 / I2T R@5** | `39.9%` / `75.2%` | `45.8%` / `80.2%` | **`{100*by_dom['spatial_comp']['mean_r1']:.1f}%` / `{100*by_dom['spatial_comp']['i2t_r5']:.1f}%`** | **`+{100*by_dom['spatial_comp']['mean_r1']-39.9:.1f}` / `+{100*by_dom['spatial_comp']['i2t_r5']-75.2:.1f}` pts** |
+| **COCO Human Photo Mean R@1 / I2T R@5** | `29.7%` / `60.8%` | `28.1%` / `56.4%` | **`{100*by_dom['human_photo']['mean_r1']:.1f}%` / `{100*by_dom['human_photo']['i2t_r5']:.1f}%`** | **`+{100*by_dom['human_photo']['mean_r1']-29.7:.1f}` pts** |
+| **TextCaps OCR Mean R@1 / T2I R@5** | `10.0%` / `26.2%` | `13.3%` / `31.0%` | **`{100*by_dom['ocr_doc']['mean_r1']:.1f}%` / `{100*by_dom['ocr_doc']['t2i_r5']:.1f}%`** | **`+{100*by_dom['ocr_doc']['mean_r1']-10.0:.1f}` / `+{100*by_dom['ocr_doc']['t2i_r5']-26.2:.1f}` pts** |
+| **STL-10 Zero-Shot Top-1 / Top-5** | `73.7%` / `98.0%` | `76.3%` / `98.1%` | **`{100*zs['stl10']['top1']:.1f}%` / `{100*zs['stl10']['top5']:.1f}%`** | *(96px thumbnails)* |
 
 ---
 
 ## Benchmark Visualizations
 
-### Stage A Held-Out Retrieval Progression (`0 → {total_steps:,}` Steps, `{train_epochs}` Epochs)
+### Held-Out Retrieval Progression (`0 → {total_steps:,}` Steps, `{train_epochs}` Epochs)
 
 <p align="center"><img src="assets/chart_training_progression.png" alt="12-Epoch Training Progression" width="940"></p>
 
@@ -736,6 +767,10 @@ scores = embedder.similarity(["cat.jpg", "dog.jpg"], ["a photo of a cat", "a pho
 - **Warm-Start Alignment**: Loaded `Stage 1 checkpoint_best` via `--init-from`, preserved converged `logit_scale` / `logit_bias`, and aligned the shared `768 → 1152` `teacher_proj` on step 0 via **closed-form Orthogonal Procrustes SVD** (`W = U @ Vt` from `svd(T.T @ S)`), eliminating representation scrambling.
 - **Optimization**: `AdamW` (`lr = 2.5e-4`, `wd = 0.05`, `500`-step warmup + cosine decay to `5%`), `bs = 192`, `bf16` autocast, `1× NVIDIA A40` Secure Cloud (`8.96h`, `~\\$5.54` training + `~\\$0.44` teacher cache completion).
 
+### Stage B — High-Resolution `512×512` Adaptation (`100K` High-Res `1024px` Pairs, 3 Epochs, `3,393` Steps, `~\\$2.07`)
+- **Mix (`embed_highres_100k`, zero-unpack `.bin` packs at `max_side=1024`)**: `45.5%` OCR/Docs/Charts (`DocVQA` 9K, `ChartQA` 15K, `TextCaps` 15K, `OCR-VQA` 8K, `AI2D` 2.4K), `31.5%` High-Res Spatial (`DOCCI` 9.6K × 2, `localized_narratives` 15K), `23.0%` Photo/Dense (`COCO` 12K, `Flickr30k` 8K, `LLaVA-ReCap` 5K).
+- **Adaptation**: Loaded `Stage A checkpoint_best` via `--init-from`, switched axial 2D-RoPE cleanly to **`512×512`** (`32×32 = 1,024` patches/image), Procrustes SVD aligned `teacher_proj` to **`google/siglip2-so400m-patch16-512`** (`cos +0.037 → +0.754` on step 0!), trained 3 epochs (`bs=96`, `--grad-checkpointing`, `lr=1e-4`, `warmup=100`, `1× NVIDIA RTX PRO 4500 Blackwell`, `2.41h`).
+
 ### Held-Out Validation Suite (`1,500` Pairs, 0% Overlap)
 - `COCO-Caption2017` val (`500`), `AKCIT/docci` test (`500`), `the_cauldron/textcaps` held-out slice (`500`, `skip=21K`).
 
@@ -768,7 +803,7 @@ scores = embedder.similarity(["cat.jpg", "dog.jpg"], ["a photo of a cat", "a pho
 - Nested embeddings follow **Matryoshka Representation Learning** (Kusupati et al., 2022).
 - Datasets: `LLaVA-ReCap-558K`, `CC3M-WDS`, `COCO-Caption`, `Flickr30k`, `DOCCI`, and `HuggingFaceM4/the_cauldron` (`localized_narratives`, `textcaps`, `chartqa`, `ocrvqa`, `docvqa`, `ai2d`).
 
-*Updated 2027-01-01 from `deepkedi_embed_base_scale1m_v2/checkpoint_best` (Stage 1 `400K` 12 ep + Stage A `950K` 4 ep = `1.25M+` unique images).*
+*Updated 2027-01-02 from `deepkedi_embed_base_512_highres/checkpoint_best` (`512×512` Stage B high-res adaptation on top of Stage 1 `400K` + Stage A `950K`).*
 """
 
 
@@ -881,11 +916,13 @@ def main() -> None:
     if eval_points:
         n_ep = int(meta.get("train_config", {}).get("epochs", 4))
         max_st = int(summary.get("steps_completed", eval_points[-1]["step"]))
-        sub = (
-            f"Stage A scale_1m continuation ({n_ep} epochs, {max_st:,} steps, 950K pairs, Procrustes SVD + SigLIP-2-SO400M)"
-            if max_st <= 21000
-            else f"Held-out validation Mean R@1 (%) across {max_st:,} steps (400K 4-pillar mix, SigLIP-2-SO400M, 256×256)"
-        )
+        img_sz = int(embed_cfg["vision"].get("image_size", 256))
+        if img_sz >= 512:
+            sub = f"Stage B 512×512 high-res adaptation ({n_ep} epochs, {max_st:,} steps, 100K 1024px mix, SigLIP-2-SO400M-512)"
+        elif max_st <= 21000:
+            sub = f"Stage A scale_1m continuation ({n_ep} epochs, {max_st:,} steps, 950K pairs, Procrustes SVD + SigLIP-2-SO400M)"
+        else:
+            sub = f"Held-out validation Mean R@1 (%) across {max_st:,} steps (400K 4-pillar mix, SigLIP-2-SO400M, 256×256)"
         render_training_progression_chart(
             eval_points,
             out_dir / "assets" / "chart_training_progression.png",
