@@ -14,9 +14,21 @@ log() { echo "[deepkedi-embed $(date -u +%H:%M:%S)] $*"; }
 
 OUT_DIR="checkpoints/${DK_RUN}"
 DATA_DIR="${DK_DATA_DIR:-data/embed_4pillar_400k}"
-PRESET_MIX="${DK_EMBED_MIX:-milestone2_400k}"
-TEACHER_MODEL="${DK_EMBED_TEACHER:-google/siglip2-so400m-patch16-256}"
-TEACHER_BS="${DK_TEACHER_BS:-256}"
+IS_512=0
+case " ${DK_TRAIN_ARGS:-} " in
+  *" --image-size 512 "*) IS_512=1 ;;
+esac
+if [ "${IS_512}" = "1" ]; then
+  PRESET_MIX="${DK_EMBED_MIX:-highres_100k}"
+  TEACHER_MODEL="${DK_EMBED_TEACHER:-google/siglip2-so400m-patch16-512}"
+  TEACHER_BS="${DK_TEACHER_BS:-128}"
+  EVAL_BS="64"
+else
+  PRESET_MIX="${DK_EMBED_MIX:-milestone2_400k}"
+  TEACHER_MODEL="${DK_EMBED_TEACHER:-google/siglip2-so400m-patch16-256}"
+  TEACHER_BS="${DK_TEACHER_BS:-256}"
+  EVAL_BS="128"
+fi
 
 mkdir -p "${OUT_DIR}" "${DATA_DIR}"
 
@@ -148,7 +160,7 @@ if [ -d "${BEST_CKPT}" ]; then
     --knn-probe cifar100 pets \
     --max-zs-samples 2000 \
     --max-knn-train 4000 \
-    --batch-size 128 \
+    --batch-size "${EVAL_BS}" \
     --dtype bf16 \
     --output-json "${OUT_DIR}/benchmark_results.json" \
     --output-md "${OUT_DIR}/BENCHMARKS.md" || log "benchmark suite failed (non-fatal)"
